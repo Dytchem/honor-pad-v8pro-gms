@@ -1,8 +1,10 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # One-tap native GMS restore + HAware unblock for HONOR Pad V8 Pro (ROD-W09).
 # Usage: bash ~/gms/root-on.sh [--keep-permissive] [--boot]
-# NOTE: Shizuku `rish` swallows remote exit codes and returns 0 on stdout/stderr,
-# so all remote predicates MUST inspect stdout markers via `rtest` rather than `$?`.
+# NOTE:
+#   1) Shizuku `rish` swallows remote exit codes (always returns 0), so predicates check stdout markers.
+#   2) Rapid consecutive `rish` invocations can occasionally return empty output; `rtest` distinguishes
+#      genuine `__RTEST_FAIL__` from transient empty output and retries cleanly.
 set -u
 RISH="$HOME/rish"
 GMSDIR="$HOME/gms"
@@ -22,7 +24,22 @@ WARN(){ printf "\033[1;33m[!]\033[0m %s\n" "$*"; }
 ERR(){ printf "\033[1;31m[!]\033[0m %s\n" "$*"; }
 rsend(){ printf "%s\nexit\n" "$1" | nc -w 5 127.0.0.1 $PORT 2>/dev/null; }
 rhas(){ nc -z -w 2 127.0.0.1 $PORT 2>/dev/null; }
-rtest(){ "$RISH" </dev/null -c "($1) >/dev/null 2>&1 && echo __RTEST_OK__" 2>/dev/null | grep -F "__RTEST_OK__" >/dev/null; }
+
+rtest(){
+  local out try
+  for try in 1 2 3 4; do
+    out=$("$RISH" </dev/null -c "($1) >/dev/null 2>&1 && echo __RTEST_OK__ || echo __RTEST_FAIL__" 2>/dev/null)
+    if printf "%s\n" "$out" | grep -F "__RTEST_OK__" >/dev/null; then
+      return 0
+    fi
+    if printf "%s\n" "$out" | grep -F "__RTEST_FAIL__" >/dev/null; then
+      return 1
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+
 shizuku_ok(){ "$RISH" </dev/null -c "id" 2>/dev/null | grep -F "uid=2000" >/dev/null; }
 
 MSG "检查 Shizuku 状态..."
@@ -46,15 +63,17 @@ if [ $SHIZUKU_READY -ne 1 ]; then
 fi
 MSG "Shizuku 已就绪"
 
-# 同步设备端脚本与辅助程序
+# 同步设备端脚本，并在缺少二进制时补传
 for f in unblock_gms.sh grant_perms_shell.sh post_rescan.sh; do
   if [ -f "$GMSDIR/$f" ]; then
     "$RISH" -c "cat > /data/local/tmp/$f && chmod 755 /data/local/tmp/$f" < "$GMSDIR/$f"
+    sleep 0.2
   fi
 done
 for b in gl_sdy suid network-control.dex; do
   if [ -f "$GMSDIR/$b" ] && ! rtest "test -s /data/local/tmp/$b"; then
     "$RISH" -c "cat > /data/local/tmp/$b && chmod 755 /data/local/tmp/$b" < "$GMSDIR/$b"
+    sleep 0.2
   fi
 done
 if ! rtest "test -x $EXP && test -f /data/local/tmp/gms_sys/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk"; then
