@@ -62,3 +62,27 @@ This allowlist persists across reboots in `/data/system/deviceidle.xml`.
   - `gl_sdy` exploits a kernel `rtmutex` UAF (`CVE-2026-43499`) and keeps process resources open after hijacking credentials; force-killing `gl_sdy` tears down those file descriptors and can trigger `CONFIG_PANIC_ON_OOPS=y` kernel panic reboots.
   - Because `/data/local/tmp/gms_sys` carries `u:object_r:shell_data_file:s0`, calling `setenforce 1` while it is bind-mounted over `/system/priv-app` and `/system/etc/permissions` triggers SELinux denials across `system_server`/`installd`/`zygote` and reboots the device. Harden instead by blocking non-loopback ingress on TCP `:34567` with `iptables`/`ip6tables`.
 - **Logging property**: MagicOS ships with `persist.log.tag=S`, muting most `logcat` tags. If temporarily set to `D` for diagnostics, restore `setprop persist.log.tag S` afterward.
+
+---
+
+## 6. Shizuku `rish` Shell Behavior
+
+Two non-obvious `rish` (`ShizukuShellLoader`) behaviors directly affect automation scripts:
+
+1. **Swallowed Exit Codes**: `rish -c "<cmd>"` exits with status `0` even when `<cmd>` returns non-zero. All health/file/package checks in [`root-on.sh`](../scripts/termux/root-on.sh) emit explicit stdout sentinels (`__RTEST_OK__` / `__RTEST_FAIL__`) via `rtest`.
+2. **Rapid Sequential Binder Calls**: Invoking `rish` multiple times back-to-back without delay can intermittently return empty stdout. `rtest` distinguishes genuine `__RTEST_FAIL__` from empty stdout and retries up to 4 times with a short backoff.
+
+---
+
+## 7. `BOOTCLASSPATH` Discovery on MagicOS 8
+
+Unlike older Android setups, PID 1 `/proc/1/environ` and `/init.environ.rc` on `ROD-W09` do **not** define `BOOTCLASSPATH` or `DEX2OATBOOTCLASSPATH` (those are populated for ART/Zygote via APEX runtime initialization). Running `app_process` from a `uid=0` shell without them fails silently. [`unblock_gms.sh`](../scripts/device/unblock_gms.sh) reads both variables from `/proc/$(pidof zygote64)/environ` or `/proc/$(pidof system_server)/environ` as `uid=0`, backed by a verified static fallback.
+
+---
+
+## 8. Post-Reboot Play Store Self-Update & `RecoveryModeActivity`
+
+When an official base `Phonesky.apk` (`37.6.24`) is active, Play Store automatically self-updates over Google networks into `/data/app/...` (e.g., `54.7.11-34`). On a subsequent reboot—before the bind-mount is restored—`PackageManagerService` prunes the orphaned `/data/app` update while keeping `/data/data/com.android.vending`. Upon re-mounting `37.6.24`, Play Store may briefly display `RecoveryModeActivity` (*"Google Play 商店正在更新，请稍候…"*):
+
+- Once `UID 10223` is unblocked, Play Store typically re-downloads the self-update in the background within ~15–30 seconds and resumes at `MainActivity`/`AssetBrowserActivity`.
+- If `RecoveryModeActivity` remains stuck after a downgrade mismatch, run `pm clear com.android.vending` and re-run `grant_perms_shell.sh` (this clears only Play Store's local cache and preserves the Google account in `accounts_ce.db`).

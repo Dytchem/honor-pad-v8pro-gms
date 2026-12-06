@@ -15,13 +15,15 @@ Abort if `uname -r` differs; GhostLock uses hardcoded kernel offsets and `CONFIG
 ## 2. Hard Invariants (Do Not Violate)
 
 1. **NEVER `kill -9` `gl_sdy` or run `setenforce 1` while `gms_sys` is bind-mounted**: Leave the GhostLock exploit process alive and SELinux `Permissive` while `/data/local/tmp/gms_sys` (`shell_data_file`) is mounted over `/system/{priv-app,etc/permissions}`. Killing `gl_sdy` can tear down UAF kernel state, and enabling `Enforcing` over `shell_data_file` `/system/priv-app` breaks system services and triggers a reboot. Harden by filtering non-loopback ingress to TCP `:34567` (`iptables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP`).
-2. **NEVER run GhostLock twice unnecessarily in one boot**: Always check `pm list packages -s | grep -q com.google.android.gms` before spawning `gl_sdy`.
-3. **NEVER use debug-signed or `apktool`-rebuilt `com.android.vending`**: Use only an unmodified Google-signed Play Store APK (e.g., original `e3ca78d8` signature). Modified signatures cause `UnregisteredOnApiConsole` / `BadAuthentication` during OAuth token exchange.
-4. **ALWAYS switch SELinux domain to `u:r:shell:s0` before `app_process` Binder calls**: `gl_sdy` executes in `u:r:kernel:s0`, which `servicemanager` denies on MagicOS 8. Write `u:r:shell:s0` to `/proc/self/attr/current`, then run `suid 1000 1000` for `netpolicy:1002` and `uid=0` for `network_management:1111`.
-5. **ALWAYS place `PrebuiltGmsCore` `26.44.32+` directly in `gms_sys/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk`**: An `/data/app` update layered over an older `23.x` base is pruned by `PackageManagerService` on reboot before `/system/priv-app` is re-mounted.
-6. **ALWAYS keep `com.android.vending` and `com.google.android.gms` in `deviceidle whitelist`**: Prevents Android 14 `ForegroundServiceStartNotAllowedException` / `SecurityException` on `FOREGROUND_SERVICE_SYSTEM_EXEMPTED`.
-7. **ALWAYS detach `post_rescan.sh` into PID 1 cgroups before `pkill -9 system_server`**: Write `$$` to `/sys/fs/cgroup/cgroup.procs` and available `/dev/*/cgroup.procs` controllers using `setsid`. Otherwise `pkill -9 system_server` terminates child processes inside Shizuku/app cgroups mid-script.
-8. **ALWAYS restore `persist.log.tag` to `S`** after temporary debugging (`setprop persist.log.tag D`).
+2. **NEVER run GhostLock twice unnecessarily in one boot**: Always verify both `/system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk` and `pm list packages -s` via `rish` stdout markers before spawning `gl_sdy`. If already mounted and only HAware re-blocked GMS, pass `--unblock` (do **not** re-run `pkill -9 system_server`).
+3. **NEVER rely on `rish` exit status**: `ShizukuShellLoader` swallows remote shell exit codes and always returns `0`. Always wrap predicates with explicit stdout markers (`&& echo __RTEST_OK__ || echo __RTEST_FAIL__`) and retry on transient empty output from rapid consecutive calls.
+4. **ALWAYS extract `BOOTCLASSPATH` / `DEX2OATBOOTCLASSPATH` from `zygote64` or `system_server` (with static fallback)**: On MagicOS 8, `/proc/1/environ` and `/init.environ.rc` lack `BOOTCLASSPATH`; `app_process` silently fails without it.
+5. **NEVER use debug-signed or `apktool`-rebuilt `com.android.vending`**: Use only an unmodified Google-signed Play Store APK (e.g., original `e3ca78d8` signature). Modified signatures cause `UnregisteredOnApiConsole` / `BadAuthentication` during OAuth token exchange.
+6. **ALWAYS switch SELinux domain to `u:r:shell:s0` before `app_process` Binder calls**: `gl_sdy` executes in `u:r:kernel:s0`, which `servicemanager` denies on MagicOS 8. Write `u:r:shell:s0` to `/proc/self/attr/current`, then run `suid 1000 1000` for `netpolicy:1002` and `uid=0` for `network_management:1111`.
+7. **ALWAYS place `PrebuiltGmsCore` `26.44.32+` directly in `gms_sys/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk`**: A `/data/app` update layered over an older `23.x` base is pruned by `PackageManagerService` on reboot before `/system/priv-app` is re-mounted.
+8. **ALWAYS keep `com.android.vending` and `com.google.android.gms` in `deviceidle whitelist`**: Prevents Android 14 `ForegroundServiceStartNotAllowedException` / `SecurityException` on `FOREGROUND_SERVICE_SYSTEM_EXEMPTED`.
+9. **ALWAYS detach `post_rescan.sh` into PID 1 cgroups before `pkill -9 system_server`**: Write `$$` to `/sys/fs/cgroup/cgroup.procs` and available `/dev/*/cgroup.procs` controllers using `setsid`. Otherwise `pkill -9 system_server` terminates child processes inside Shizuku/app cgroups mid-script.
+10. **ALWAYS restore `persist.log.tag` to `S`** after temporary debugging (`setprop persist.log.tag D`).
 
 ## 3. Component Mapping
 
@@ -32,7 +34,7 @@ Abort if `uname -r` differs; GhostLock uses hardcoded kernel offsets and `CONFIG
 | `tools/HonorNetworkControl.smali` -> `network-control.dex` | `/data/local/tmp/network-control.dex` & `~/gms/network-control.dex` | Binder CLI (`inspect`, `probe`, `allow-policy`, `allow-packets`) |
 | `scripts/device/unblock_gms.sh` | `/data/local/tmp/unblock_gms.sh` & `~/gms/unblock_gms.sh` | Dynamically resolves GMS/Play UIDs from `/data/system/packages.list` and unblocks HAware |
 | `scripts/device/grant_perms_shell.sh` | `/data/local/tmp/grant_perms_shell.sh` & `~/gms/grant_perms_shell.sh` | Grants missing runtime permissions + adds both packages to `deviceidle whitelist` |
-| `scripts/device/post_rescan.sh` | `/data/local/tmp/post_rescan.sh` & `~/gms/post_rescan.sh` | Cgroup-escaped framework rescan, unblock, permission grant, and `setenforce 1` |
+| `scripts/device/post_rescan.sh` | `/data/local/tmp/post_rescan.sh` & `~/gms/post_rescan.sh` | Cgroup-escaped framework rescan, unblock, permission grant, and `:34567` loopback firewall |
 | `scripts/termux/*` | `~/gms/`, `~/.shortcuts/`, `~/.termux/boot/` | On-device recovery (`Termux:Widget`) and `Termux:Boot` auto-restore |
 
 ## 4. Verification Matrix

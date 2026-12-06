@@ -112,6 +112,7 @@ Because the bootloader is locked, the bind-mount and HAware unblocking reset whe
 1. Unlock tablet and tap **Shizuku -> Start** (Wireless Debugging).
 2. Tap **恢复Google** on your home screen (or if you started Shizuku within 2 minutes of boot, `Termux:Boot` + `auto_restore.sh` handles it automatically).
 3. Play Store and GMS resume working with existing accounts and apps intact.
+4. If HAware re-blocks GMS network access later without a reboot, run `gms --unblock` in Termux (unblocks in ~30s without restarting the desktop/framework).
 
 ---
 

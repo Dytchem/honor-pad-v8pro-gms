@@ -43,7 +43,7 @@ flowchart LR
     B --> C["mount --bind gms_sys/{priv-app,permissions} over /system/*"]
     C --> D["setsid post_rescan.sh (escaped to PID 1 root cgroup)"]
     D --> E["pkill -9 system_server (PackageManager scans GMS)"]
-    E --> F["HonorNetworkControl (u:r:shell:s0): netpolicy:1002 (uid=1000) + network_management:1111 (uid=0)"]
+    E --> F["HonorNetworkControl (u:r:shell:s0 + zygote64 BOOTCLASSPATH): netpolicy:1002 + netmgmt:1111"]
     F --> G["pm grant + deviceidle whitelist"]
     G --> H["Loopback firewall on :34567 (keep Permissive + gl_sdy intact)"]
 ```
@@ -87,11 +87,17 @@ flowchart LR
    ```bash
    ./tools/build.sh
    ```
-2. Build or obtain `exploit_static` from [`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) (`PROJECT=mtk-SDY-AN00_8.0.0.220`) and rename/deploy it as `/data/local/tmp/gl_sdy`.
-3. Follow [docs/REPRODUCE.md](docs/REPRODUCE.md) to:
-   - stage `/data/local/tmp/gms_sys` (stock `/system/priv-app` & `/system/etc/permissions` copy + Google APKs & XML),
-   - deploy `scripts/device/*` and `scripts/termux/*`,
-   - launch recovery once via ADB or the `Termux:Widget` home screen shortcut (`恢复Google.sh`).
+2. Build or obtain `exploit_static` from [`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) (`PROJECT=mtk-SDY-AN00_8.0.0.220`) and deploy it as `/data/local/tmp/gl_sdy` (plus `~/gms/gl_sdy`).
+3. Follow [docs/REPRODUCE.md](docs/REPRODUCE.md) to stage `/data/local/tmp/gms_sys`, deploy `scripts/device/*` & `scripts/termux/*`, and perform initial sign-in.
+
+## Daily Usage After Reboot
+
+Because the bootloader is locked, the bind-mount and HAware unblocking reset on every reboot (your Google account, installed apps, and `deviceidle` whitelist stay intact in `/data`):
+
+1. Tap the **Termux:Widget** desktop shortcut **`恢复Google`** (or run `gms` in Termux).
+   - If **Shizuku** is not running yet, the script opens Shizuku automatically — tap **Start** (Wireless Debugging) and recovery proceeds automatically (~60–90s, with one brief desktop reload).
+   - If you start Shizuku within ~2 minutes after boot, `Termux:Boot` (`boot-gms-restore`) runs the same recovery automatically in the background.
+2. If GMS is already mounted later in the session and HAware re-blocks network access, run `gms --unblock` to re-allow `netpolicy`/`network_management` in ~30s **without** restarting `system_server`.
 
 ---
 
@@ -99,7 +105,7 @@ flowchart LR
 
 - **Never `kill -9` the running `gl_sdy` exploit process**: `gl_sdy` holds reclaimed kernel `rtmutex` UAF state from `CVE-2026-43499`. Force-killing `gl_sdy` tears down its file descriptors/tasks and can trigger an immediate kernel panic reboot (`CONFIG_PANIC_ON_OOPS=y`).
 - **Do not run `setenforce 1` while `gms_sys` (`shell_data_file`) is bind-mounted over `/system/*`**: Flipping SELinux back to `Enforcing` while system binaries/APKs under `/system/priv-app` carry `u:object_r:shell_data_file:s0` causes system service denials (`system_server`/`installd`/`zygote`) and triggers a reboot. Instead, harden externally by filtering non-loopback ingress to TCP `:34567` (`scripts/termux/root-off.sh`). Only run `setenforce 1` after unmounting (`root-off.sh --full`).
-- **Avoid redundant GhostLock runs in the same boot**: [`scripts/termux/root-on.sh`](scripts/termux/root-on.sh) checks `pm list packages -s | grep -q com.google.android.gms` first and skips re-running `gl_sdy` if GMS is already mounted.
+- **Avoid redundant GhostLock runs in the same boot**: [`scripts/termux/root-on.sh`](scripts/termux/root-on.sh) verifies both `/system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk` and `pm list packages -s` via stdout markers (since Shizuku `rish` swallows exit codes) and skips `gl_sdy` if GMS is already mounted unless `--unblock` is explicitly requested.
 - **Keep a clean account state**: If you previously tried logging in with a debug-signed Play Store APK and hit verification loops, remove the broken Google account in Android Settings, `pm clear` Play Store / GSF / GMS, confirm `gservices.db` gets a fresh `android_id`, and sign in cleanly once.
 
 ---
