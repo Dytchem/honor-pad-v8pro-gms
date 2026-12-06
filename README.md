@@ -1,3 +1,16 @@
+<p align="center">
+  <img src="assets/banner.svg" alt="HONOR Pad V8 Pro (ROD-W09) Native GMS Banner" width="100%"/>
+</p>
+
+<p align="center">
+  <img src="assets/logo.svg" alt="ROD-W09 GMS Logo" width="84" align="middle"/>
+  &nbsp;&nbsp;
+  <img src="https://img.shields.io/badge/Device-HONOR%20Pad%20V8%20Pro%20(ROD--W09)-0F172A?style=for-the-badge&logo=android&logoColor=34D399" alt="Device ROD-W09"/>
+  <img src="https://img.shields.io/badge/OS-MagicOS%208%20%2F%20Android%2014-1E293B?style=for-the-badge&logo=googleplay&logoColor=60A5FA" alt="MagicOS 8 Android 14"/>
+  <img src="https://img.shields.io/badge/Kernel-5.10.66--ge639f4185278-111827?style=for-the-badge&logo=linux&logoColor=FBBF24" alt="Kernel 5.10.66"/>
+  <img src="https://img.shields.io/badge/License-Apache--2.0-065F46?style=for-the-badge" alt="Apache-2.0 License"/>
+</p>
+
 # HONOR Pad V8 Pro (`ROD-W09`) Native GMS & Google Play Guide
 
 Reproducible workflow and helper tooling to install and run **native Google Mobile Services (GMS)** and **Google Play Store** (`com.android.vending`) directly on **HONOR Pad V8 Pro (`ROD-W09`, China ROM, locked bootloader)** — without virtual machines or containers (such as GBox / GSpace).
@@ -35,18 +48,28 @@ See [Technical Notes](docs/TECHNICAL_NOTES.md) for the exact Binder interfaces a
 
 ---
 
+## Verified Screenshots (Real Device `ROD-W09`)
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/play-store-home.png" alt="Native Google Play Store Home on ROD-W09" width="380"/><br/>
+      <sub><b>Google Play Store Home</b> — Signed-in native store catalog (<code>54.7.11-34</code>, avatar masked)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/play-store-install.png" alt="Google Play App Listing on ROD-W09" width="380"/><br/>
+      <sub><b>App Listing &amp; Install Ready</b> — Direct native install without VM/container wrappers</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## Architecture Overview
 
-```mermaid
-flowchart LR
-    A["Shizuku (uid=2000 via Wireless ADB)"] --> B["GhostLock gl_sdy (CVE-2026-43499 -> uid=0)"]
-    B --> C["mount --bind gms_sys/{priv-app,permissions} over /system/*"]
-    C --> D["setsid post_rescan.sh (escaped to PID 1 root cgroup)"]
-    D --> E["pkill -9 system_server (PackageManager scans GMS)"]
-    E --> F["HonorNetworkControl (u:r:shell:s0 + zygote64 BOOTCLASSPATH): netpolicy:1002 + netmgmt:1111"]
-    F --> G["pm grant + deviceidle whitelist"]
-    G --> H["Loopback firewall on :34567 (keep Permissive + gl_sdy intact)"]
-```
+<p align="center">
+  <img src="assets/architecture.svg" alt="ROD-W09 Native GMS Recovery Architecture" width="100%"/>
+</p>
 
 ---
 
@@ -57,6 +80,11 @@ flowchart LR
 ├── AGENTS.md                        # Agent-oriented invariants, safety rules, and verification commands
 ├── README.md
 ├── LICENSE                          # Apache-2.0
+├── assets/
+│   ├── banner.svg                   # Repository hero banner
+│   ├── logo.svg                     # Project emblem
+│   ├── architecture.svg             # Boot-to-Play recovery pipeline diagram
+│   └── screenshots/                 # Sanitized real-device verification screenshots
 ├── docs/
 │   ├── REPRODUCE.md                 # End-to-end step-by-step reproduction guide
 │   └── TECHNICAL_NOTES.md           # MagicOS 8 HAware, SELinux, signature, and FGS deep dive
