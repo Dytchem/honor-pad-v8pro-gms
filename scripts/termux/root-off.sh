@@ -1,6 +1,9 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# Harden temporary root state without killing gl_sdy (killing gl_sdy can trigger UAF kernel panic).
-# Restores SELinux Enforcing and restricts TCP port 34567 to loopback only.
+# Harden temporary root state safely:
+# - Restricts TCP port 34567 to loopback only via iptables/ip6tables.
+# - Leaves gl_sdy alive (kill -9 triggers UAF kernel panic) and leaves SELinux Permissive
+#   while gms_sys (shell_data_file) is bind-mounted over /system/{priv-app,etc/permissions}.
+# - Passing --full unmounts gms_sys first and then restores SELinux Enforcing.
 set -u
 PORT=34567
 FULL=0
@@ -16,13 +19,10 @@ if ! rhas; then
   exit 0
 fi
 
-if [ $FULL -eq 1 ]; then
-  MSG "Unmounting GMS systemless bind mounts..."
-  rsend "umount /system/priv-app 2>/dev/null; umount /system/etc/permissions 2>/dev/null; echo UMOUNTED"
-fi
-
-MSG "Restricting TCP $PORT to loopback only (leaving gl_sdy process intact to avoid UAF panic)..."
+MSG "Restricting TCP $PORT to loopback only (leaving gl_sdy intact to avoid UAF panic)..."
 rsend "iptables -C INPUT ! -i lo -p tcp --dport $PORT -j DROP 2>/dev/null || iptables -I INPUT ! -i lo -p tcp --dport $PORT -j DROP 2>/dev/null; ip6tables -C INPUT ! -i lo -p tcp --dport $PORT -j DROP 2>/dev/null || ip6tables -I INPUT ! -i lo -p tcp --dport $PORT -j DROP 2>/dev/null; echo FW_OK" | grep -q "FW_OK" && MSG "Firewall applied" || WARN "iptables unavailable"
 
-MSG "Restoring SELinux Enforcing..."
-rsend "setenforce 1; getenforce" | grep -qi enforcing && MSG "SELinux: Enforcing" || WARN "Check SELinux status manually"
+if [ $FULL -eq 1 ]; then
+  MSG "Unmounting GMS systemless bind mounts and restoring SELinux Enforcing..."
+  rsend "umount /system/priv-app 2>/dev/null; umount /system/etc/permissions 2>/dev/null; setenforce 1; getenforce" | grep -qi enforcing && MSG "Unmounted & SELinux: Enforcing" || WARN "Check unmount/SELinux status manually"
+fi

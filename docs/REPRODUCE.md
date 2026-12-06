@@ -100,7 +100,7 @@ Wait until **after** GhostLock mounts `/data/local/tmp/gms_sys` before running `
 3. Wait ~60–90 seconds:
    - GhostLock gains temporary root on `127.0.0.1:34567`.
    - `gms_sys/{priv-app,permissions}` is bind-mounted over `/system/{priv-app,etc/permissions}`.
-   - `post_rescan.sh` moves to PID 1 cgroups, restarts `system_server`, waits for `com.google.android.gms` to appear in `pm list packages -s`, unblocks HAware (`netpolicy:1002` + `network_management:1111`), grants runtime permissions + `deviceidle` whitelist, restores `setenforce 1`, and firewalls `:34567` to loopback.
+   - `post_rescan.sh` moves to PID 1 cgroups, restarts `system_server`, waits for `com.google.android.gms` to appear in `pm list packages -s`, unblocks HAware (`netpolicy:1002` + `network_management:1111`), grants runtime permissions + `deviceidle` whitelist, and firewalls `:34567` to loopback (keeping `gl_sdy` intact and SELinux `Permissive` so bind-mounted APKs are not denied).
 4. Open **Google Play Store** and sign into your Google account.
 
 ---
@@ -123,4 +123,4 @@ Because the bootloader is locked, the bind-mount and HAware unblocking reset whe
 | Endless Google sign-in verification loop (`confirmidentifier`) | Stale half-authenticated account from a mismatched/debug Play Store signature | Settings -> Users & accounts -> Remove Google account; run `pm clear` on `com.android.vending`, `com.google.android.gsf`, `com.google.android.gms`; re-run `grant_perms_shell.sh`; trigger Checkin; sign in cleanly once |
 | Play Store force-closes immediately after first sign-in or launch | Android 14 `ForegroundCoordinatorService` requires `deviceidle` exemption for `FOREGROUND_SERVICE_SYSTEM_EXEMPTED` | Run `dumpsys deviceidle whitelist +com.android.vending +com.google.android.gms` |
 | Reboot drops GMS back to `23.x` | Modern GMS (`26.44.32`) only lived in `/data/app` while base `PrebuiltGmsCore` wasn't mounted yet at boot | Place `26.44.32` APK directly in `/data/local/tmp/gms_sys/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk` |
-| Tablet reboots immediately when running `root-off.sh` | Old scripts ran `kill -9` on `gl_sdy`, tearing down UAF kernel state | Use the `root-off.sh` in this repo (only `setenforce 1` + `iptables` `:34567` loopback rule; never `kill -9 gl_sdy`) |
+| Tablet reboots immediately when running `root-off.sh` or finishing `post_rescan.sh` | Running `kill -9` on `gl_sdy` tears down UAF kernel state, OR running `setenforce 1` while `gms_sys` (`shell_data_file`) is bind-mounted over `/system/priv-app` breaks system services | Use the updated `post_rescan.sh` / `root-off.sh` in this repo (only `iptables` `:34567` loopback drop; never `kill -9 gl_sdy` and never `setenforce 1` while mounted) |

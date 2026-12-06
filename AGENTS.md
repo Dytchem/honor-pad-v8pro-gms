@@ -14,7 +14,7 @@ Abort if `uname -r` differs; GhostLock uses hardcoded kernel offsets and `CONFIG
 
 ## 2. Hard Invariants (Do Not Violate)
 
-1. **NEVER `kill -9` `gl_sdy`**: Leave the GhostLock exploit process alive until reboot. Hardening means setting `setenforce 1` and filtering non-loopback ingress to TCP `:34567` (`iptables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP`).
+1. **NEVER `kill -9` `gl_sdy` or run `setenforce 1` while `gms_sys` is bind-mounted**: Leave the GhostLock exploit process alive and SELinux `Permissive` while `/data/local/tmp/gms_sys` (`shell_data_file`) is mounted over `/system/{priv-app,etc/permissions}`. Killing `gl_sdy` can tear down UAF kernel state, and enabling `Enforcing` over `shell_data_file` `/system/priv-app` breaks system services and triggers a reboot. Harden by filtering non-loopback ingress to TCP `:34567` (`iptables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP`).
 2. **NEVER run GhostLock twice unnecessarily in one boot**: Always check `pm list packages -s | grep -q com.google.android.gms` before spawning `gl_sdy`.
 3. **NEVER use debug-signed or `apktool`-rebuilt `com.android.vending`**: Use only an unmodified Google-signed Play Store APK (e.g., original `e3ca78d8` signature). Modified signatures cause `UnregisteredOnApiConsole` / `BadAuthentication` during OAuth token exchange.
 4. **ALWAYS switch SELinux domain to `u:r:shell:s0` before `app_process` Binder calls**: `gl_sdy` executes in `u:r:kernel:s0`, which `servicemanager` denies on MagicOS 8. Write `u:r:shell:s0` to `/proc/self/attr/current`, then run `suid 1000 1000` for `netpolicy:1002` and `uid=0` for `network_management:1111`.
@@ -47,8 +47,7 @@ Run all checks after recovery:
 3. **HAware unblock**:
    - As `u:r:shell:s0` + `suid 1000 1000`, `HonorNetworkControl inspect <gms_uid>` prints `restricted=false` and `probe <gms_uid>` prints non-zero `ActiveNetworkForUid`.
 4. **Hardening state**:
-   - `getenforce` == `Enforcing`
-   - External access to `:34567` blocked (`iptables -S INPUT | grep 34567` or local check).
+   - External access to `:34567` blocked (`iptables -S INPUT | grep 34567`), while `gl_sdy` stays alive and `SELinux` remains `Permissive`.
 5. **Auth & Checkin health**:
    - Without PII exposure: `gservices.db` `main` table contains a non-empty `android_id` row.
    - Launching Play Store reaches `AssetBrowserActivity` and installs an app cleanly without `UnregisteredOnApiConsole`, `BadAuthentication`, or `HAware Block`.

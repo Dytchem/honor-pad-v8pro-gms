@@ -45,7 +45,7 @@ flowchart LR
     D --> E["pkill -9 system_server (PackageManager scans GMS)"]
     E --> F["HonorNetworkControl (u:r:shell:s0): netpolicy:1002 (uid=1000) + network_management:1111 (uid=0)"]
     F --> G["pm grant + deviceidle whitelist"]
-    G --> H["setenforce 1 + loopback firewall on :34567"]
+    G --> H["Loopback firewall on :34567 (keep Permissive + gl_sdy intact)"]
 ```
 
 ---
@@ -97,7 +97,8 @@ flowchart LR
 
 ## Critical Operational Caveats
 
-- **Never `kill -9` the running `gl_sdy` exploit process**: `gl_sdy` holds reclaimed kernel `rtmutex` UAF state from `CVE-2026-43499`. Force-killing `gl_sdy` tears down its file descriptors/tasks and can trigger an immediate kernel panic reboot (`CONFIG_PANIC_ON_OOPS=y`). To harden after restoring GMS, run [`scripts/termux/root-off.sh`](scripts/termux/root-off.sh) to restore `setenforce 1` and drop non-loopback packets on TCP port `34567`.
+- **Never `kill -9` the running `gl_sdy` exploit process**: `gl_sdy` holds reclaimed kernel `rtmutex` UAF state from `CVE-2026-43499`. Force-killing `gl_sdy` tears down its file descriptors/tasks and can trigger an immediate kernel panic reboot (`CONFIG_PANIC_ON_OOPS=y`).
+- **Do not run `setenforce 1` while `gms_sys` (`shell_data_file`) is bind-mounted over `/system/*`**: Flipping SELinux back to `Enforcing` while system binaries/APKs under `/system/priv-app` carry `u:object_r:shell_data_file:s0` causes system service denials (`system_server`/`installd`/`zygote`) and triggers a reboot. Instead, harden externally by filtering non-loopback ingress to TCP `:34567` (`scripts/termux/root-off.sh`). Only run `setenforce 1` after unmounting (`root-off.sh --full`).
 - **Avoid redundant GhostLock runs in the same boot**: [`scripts/termux/root-on.sh`](scripts/termux/root-on.sh) checks `pm list packages -s | grep -q com.google.android.gms` first and skips re-running `gl_sdy` if GMS is already mounted.
 - **Keep a clean account state**: If you previously tried logging in with a debug-signed Play Store APK and hit verification loops, remove the broken Google account in Android Settings, `pm clear` Play Store / GSF / GMS, confirm `gservices.db` gets a fresh `android_id`, and sign in cleanly once.
 
