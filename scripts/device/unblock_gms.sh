@@ -48,5 +48,3 @@ echo "=== ALLOW PACKETS (UID 0 -> network_management 1111) ==="
 echo "=== AFTER ==="
 /data/local/tmp/suid 1000 1000 /system/bin/app_process /system/bin HonorNetworkControl inspect "$GMS_UID" 2>&1
 /data/local/tmp/suid 1000 1000 /system/bin/app_process /system/bin HonorNetworkControl inspect "$PLAY_UID" 2>&1
-/data/local/tmp/suid 1000 1000 /system/bin/app_process /system/bin HonorNetworkControl probe "$GMS_UID" 2>&1
-/data/local/tmp/suid 1000 1000 /system/bin/app_process /system/bin HonorNetworkControl probe "$PLAY_UID" 2>&1

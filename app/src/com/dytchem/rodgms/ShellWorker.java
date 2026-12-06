@@ -98,6 +98,14 @@ public class ShellWorker extends IShellWorker.Stub {
                     if (line.contains("__ROOT_CMD_END__")) {
                         break;
                     }
+                    if (line.startsWith("sh: can't find tty fd")
+                            || line.startsWith("sh: warning: won't have full job control")) {
+                        continue;
+                    }
+                    line = line.replaceFirst("^(?:[0-9]+\\|)?:/[^#]*#\\s*", "");
+                    if (line.trim().isEmpty()) {
+                        continue;
+                    }
                     out.append(line).append('\n');
                 }
             }
@@ -128,16 +136,30 @@ public class ShellWorker extends IShellWorker.Stub {
     }
 
     private static String snapshotVendingUpdate() {
-        String codePath = execShell(
-                "dumpsys package com.android.vending | sed -n 's/.*codePath=\\(\\/data\\/app\\/[^ ]*\\).*/\\1/p' | head -n 1").trim();
-        String versionCode = execShell(
-                "dumpsys package com.android.vending | awk -F= '/versionCode=/{split($2,a,\" \"); print a[1]; exit}'").trim();
+        String dump = execShell("dumpsys package com.android.vending 2>/dev/null");
+        String codePath = "";
+        String versionCode = "";
+        for (String line : dump.split("\n")) {
+            String t = line.trim();
+            if (codePath.isEmpty() && t.startsWith("codePath=/data/app/")) {
+                codePath = t.substring("codePath=".length()).trim();
+            } else if (!codePath.isEmpty() && t.startsWith("versionCode=")) {
+                int sp = t.indexOf(' ');
+                String vc = sp > 0 ? t.substring("versionCode=".length(), sp) : t.substring("versionCode=".length());
+                versionCode = vc.replaceAll("[^0-9]", "");
+                break;
+            }
+        }
         if (codePath.isEmpty() || versionCode.isEmpty()) {
             return "NO_DATA_APP_UPDATE";
         }
-        String curCached = execShell("cat '" + VENDING_CACHE + "/.version' 2>/dev/null").trim();
+        String rawCached = execShell("cat '" + VENDING_CACHE + "/.version' 2>/dev/null").trim();
+        String curCached = rawCached.replaceAll("[^0-9]", "");
         String baseExists = execShell("test -s '" + VENDING_CACHE + "/base.apk' && echo OK").trim();
         if (versionCode.equals(curCached) && "OK".equals(baseExists)) {
+            if (!versionCode.equals(rawCached)) {
+                execShell("printf '%s\\n' '" + versionCode + "' > '" + VENDING_CACHE + "/.version' && chmod 644 '" + VENDING_CACHE + "/.version'");
+            }
             return "CACHE_CURRENT (" + versionCode + ")";
         }
         String tmpStage = VENDING_CACHE + ".tmp";
@@ -182,10 +204,14 @@ public class ShellWorker extends IShellWorker.Stub {
     }
 
     private static String parseVersion(String pkg) {
-        String out = execShell(
-                "dumpsys package '" + pkg + "' | awk -F= '" +
-                        "/versionName=/{vn=$2; print vn; exit}'").trim();
-        return out;
+        String dump = execShell("dumpsys package '" + pkg + "' 2>/dev/null");
+        for (String line : dump.split("\n")) {
+            String t = line.trim();
+            if (t.startsWith("versionName=")) {
+                return t.substring("versionName=".length()).trim();
+            }
+        }
+        return "";
     }
 
     private static boolean startGhostLockIfNeeded() throws Exception {
@@ -220,7 +246,7 @@ public class ShellWorker extends IShellWorker.Stub {
             j.put("gmsMounted", mounted);
             j.put("gmsVersion", parseVersion("com.google.android.gms"));
             j.put("vendingVersion", parseVersion("com.android.vending"));
-            j.put("vendingCachedVersion", execShell("cat '" + VENDING_CACHE + "/.version' 2>/dev/null").trim());
+            j.put("vendingCachedVersion", execShell("cat '" + VENDING_CACHE + "/.version' 2>/dev/null").replaceAll("[^0-9]", ""));
             j.put("vendingCacheCount", execShell("ls -1 '" + VENDING_CACHE + "'/*.apk 2>/dev/null | wc -l").trim());
             j.put("glReady", new File(GL_BIN).canExecute());
             j.put("gmsSysReady", new File(GMS_SYS + "/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk").isFile());
