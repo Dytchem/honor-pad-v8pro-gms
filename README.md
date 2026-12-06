@@ -11,61 +11,102 @@
   <img src="https://img.shields.io/badge/License-Apache--2.0-065F46?style=for-the-badge" alt="Apache-2.0 License"/>
 </p>
 
-# HONOR Pad V8 Pro (`ROD-W09`) Native GMS & Google Play Guide
+# 荣耀平板 V8 Pro (`ROD-W09`) 原生 GMS 与 Google Play 安装恢复指南
 
-Reproducible workflow and helper tooling to install and run **native Google Mobile Services (GMS)** and **Google Play Store** (`com.android.vending`) directly on **HONOR Pad V8 Pro (`ROD-W09`, China ROM, locked bootloader)** — without virtual machines or containers (such as GBox / GSpace).
+一套面向 **荣耀平板 V8 Pro（型号 `ROD-W09`，国行 MagicOS 8 / Android 14，未解锁 Bootloader）** 的 **原生 Google 移动服务（GMS）与 Google Play 商店** 完整复现方案与独立管理 App —— **直接在系统内原生运行**，无需 GBox / GSpace 等任何虚拟机或容器套壳。
 
 > [!WARNING]
-> **Read before proceeding**:
-> - This workflow relies on a temporary kernel privilege escalation exploit ([`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09), `CVE-2026-43499`). Because the bootloader is locked and the kernel enables `CONFIG_PANIC_ON_OOPS=y`, a failed exploit attempt triggers an immediate reboot, and **all mounts and root privileges vanish on reboot**.
-> - Only run the exploit on an **exact matching kernel build** (`5.10.66-android12-9-ge639f4185278`).
-> - This repository does **not** redistribute proprietary Google APKs or compiled exploit binaries; see [Reproducible Setup Guide](docs/REPRODUCE.md).
+> **使用前必读**：
+> - 本方案依赖临时内核提权（[`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09)，`CVE-2026-43499`）。由于设备 Bootloader 未解锁，**所有系统挂载与提权状态在重启后会失效**；且内核开启了 `CONFIG_PANIC_ON_OOPS=y`，极小概率提权失败会触发直接重启。
+> - **仅限在内核版本逐字一致（`5.10.66-android12-9-ge639f4185278`）的设备上运行**，不同内核版本切勿盲目套用偏移。
+> - 本仓库遵循 Apache-2.0 协议，**不分发 Google 专有 APK 与第三方提权二进制**；所需依赖与准备方式见下方说明及 [完整复现指南](docs/REPRODUCE.md)。
 
 ---
 
-## Verified Baseline Environment
+## 快速导航
 
-| Item | Verified Value |
+| 你想做什么 | 推荐入口 |
 | --- | --- |
-| Device | HONOR Pad V8 Pro / 荣耀平板 V8 Pro (`ROD-W09`) |
-| SoC | MediaTek Dimensity 8100 (`MT6895`) |
-| Firmware | MagicOS `8.0.0.188` (Android 14, SDK 34) |
-| Kernel | `5.10.66-android12-9-ge639f4185278` (`#1 SMP PREEMPT Wed Oct 29 10:08:49 UTC 2025`) |
-| Google Play Store | Official Google-signed APK (`37.6.24-21` base `e3ca78d8`, auto-updated to `54.7.11-34` `98deb0ca`) |
-| GMS Core (`PrebuiltGmsCore`) | `26.44.32 (190400-1015688330)` (`264432029`, universal `nodpi` arm64-v8a) |
-| GSF / Account Manager | `com.google.android.gsf` (`12-7567768`), `com.google.android.gsf.login` (`7.1.2`) |
+| 直接下载现成 APK 与辅助工具 | [GitHub Releases (`RODGmsHelper.apk`)](https://github.com/Dytchem/honor-pad-v8pro-gms/releases) |
+| 从零在同型号平板上复现部署 | [详细复现步骤 (`docs/REPRODUCE.md`)](docs/REPRODUCE.md) |
+| 了解 MagicOS 8 阻断与绕过原理 | [技术深度解析 (`docs/TECHNICAL_NOTES.md`)](docs/TECHNICAL_NOTES.md) |
+| 让 AI Agent 自动协助复现/排错 | [Agent 规范与验收清单 (`AGENTS.md`)](AGENTS.md) |
 
 ---
 
-## Why Standard Sideloading Fails on `ROD-W09` (and How This Solves It)
+## 所需依赖与组件清单
 
-1. **Missing Privileged Permissions**: Installing GMS/Play as user apps fails with `SecurityException` (`MANAGE_USERS`, `INSTALL_PACKAGES`, `OBSERVE_GRANT_REVOKE_PERMISSIONS`). Solution: stage the Google APKs and `privapp-permissions-google.xml` via `mount --bind` over `/system/priv-app` and `/system/etc/permissions`, then restart `system_server` once.
-2. **MagicOS HAware Single-UID Network Block (`You're offline`)**: MagicOS `services-magic.jar` actively drops network packets and policy access specifically for `com.google.android.gms` (`ConnectivityService: HAware Block uid: <gms_uid>`), while leaving `com.android.vending` unblocked. Solution: switch SELinux domain to `u:r:shell:s0`, clear `netpolicy` transaction `1002` as `uid=1000`, and clear `network_management` (`pgNetFilterSetRule`) transaction `1111` as `uid=0`.
-3. **Debug-Signed Play Store Auth Failure (`UnregisteredOnApiConsole`)**: Patched/re-signed Play Store APKs fail Google OAuth token issuance with `BadAuthentication` / `UnregisteredOnApiConsole`. Solution: use the **unmodified Google-signed** `Phonesky.apk`.
-4. **Android 14 Foreground Service Crash (`FGS_SYSTEM_EXEMPTED`)**: Official Play Store (`targetSdk >= 34`) crashes unless allowed `FOREGROUND_SERVICE_SYSTEM_EXEMPTED`. Solution: `dumpsys deviceidle whitelist +com.android.vending +com.google.android.gms` (persists across reboots in `/data/system/deviceidle.xml`).
+### 1. 平板端必需软件与工具
 
-See [Technical Notes](docs/TECHNICAL_NOTES.md) for the exact Binder interfaces and Android 14 behaviors.
+| 组件 | 作用 | 获取 / 引用 | 必需程度 |
+| --- | --- | --- | --- |
+| **Shizuku** | 通过系统「无线调试」提供持久的 `uid=2000 (shell)` 执行通道 | [`RikkaApps/Shizuku`](https://github.com/RikkaApps/Shizuku) | **必需** |
+| **GhostLock (`gl_sdy`)** | 利用 `CVE-2026-43499` 获取临时 `uid=0 (root)`（监听 `127.0.0.1:34567`） | [`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) | **必需** |
+| **ROD GMS 助手 (`RODGmsHelper.apk`)** | 本仓库提供的独立管理 App（内置 `suid`、`network-control.dex` 与脚本）：通过 Shizuku 原生 Binder 通信，统筹防重复锁、一键提权挂载、Play 分包离线缓存、网络放行与重扫后自动弹回 | 本仓库 [`app/`](app/) 或 [Releases](https://github.com/Dytchem/honor-pad-v8pro-gms/releases) | **推荐** |
+| **Termux** + **Termux:Widget** | 可选命令行/桌面小组件替代方案（配合 Shizuku 导出的 `rish`） | [`termux/termux-app`](https://github.com/termux/termux-app) / [`termux/termux-widget`](https://github.com/termux/termux-widget) | 可选（与 App 二选一，勿同时开自启抢跑） |
+
+### 2. Google 原生组件（需自行准备官方原版）
+
+| 组件 | 实测基线版本 | 关键要求与避坑 |
+| --- | --- | --- |
+| **Google Play 商店 (`Phonesky.apk`)** | `37.6.24-21`（底座，签名 `e3ca78d8`）→ 联网升级至 `54.7.11-34`（签名 `98deb0ca`） | **必须使用官方 Google 原版签名**！任何改包重签（debug 签名）或 `apktool` 重建都会触发 `UnregisteredOnApiConsole` 登录死循环 |
+| **GMS 核心 (`PrebuiltGmsCore.apk`)** | `26.44.32 (190400-1015688330)` (`264432029`) | 建议使用 `nodpi` 通用 `arm64-v8a` 单包直接放进挂载目录（`extractNativeLibs=false`，无需单独拆 `lib/`，重启不会掉回旧版） |
+| **GSF & 账号登录服务** | `GoogleServicesFramework` (`12-7567768`)、`GoogleLoginService` (`7.1.2`) | 随套配套使用 |
+| **系统特权声明** | `privapp-permissions-google.xml` | 放进 `gms_sys/permissions/`，随 `/system/etc/permissions` 一并挂载 |
+| **可用网络环境** | — | 设备需具备正常访问 Google 服务器（Checkin / Play / Auth）的网络通道 |
+
+### 3. 自行从源码编译所需环境（Linux / WSL 主机）
+
+> 如果直接下载 [Releases](https://github.com/Dytchem/honor-pad-v8pro-gms/releases) 里的预编译产物，可跳过此项。
+
+- **交叉编译器**：`aarch64-linux-gnu-gcc`（静态编译 `tools/suid.c`）
+- **Java & Dex 工具**：OpenJDK 17+、[`smali.jar`](https://github.com/google/smali)（汇编 `tools/HonorNetworkControl.smali`）
+- **Android SDK 34**：`platforms;android-34`、`build-tools;34.0.0`（`aapt2` / `aidl` / `d8` / `zipalign` / `apksigner`）、`adb`
+- **Gradle 无依赖构建**：`app/build.sh` 会自动从 Maven Central 拉取 `dev.rikka.shizuku:{aidl,shared,api,provider}:13.1.5` 并编译签名 `RODGmsHelper.apk`
 
 ---
 
-## Verified Screenshots (Real Device `ROD-W09`)
+## 已验证基准环境与实机截图
+
+| 项目 | 实测信息 |
+| --- | --- |
+| 设备型号 | HONOR Pad V8 Pro / 荣耀平板 V8 Pro（`ROD-W09`） |
+| 处理器 | 联发科天玑 8100（`MT6895`） |
+| 系统版本 | MagicOS `8.0.0.188`（Android 14 / SDK 34） |
+| 内核版本 | `5.10.66-android12-9-ge639f4185278`（`#1 SMP PREEMPT Wed Oct 29 10:08:49 UTC 2025`） |
 
 <table>
   <tr>
     <td align="center" width="50%">
       <img src="assets/screenshots/play-store-home.png" alt="Native Google Play Store Home on ROD-W09" width="380"/><br/>
-      <sub><b>Google Play Store Home</b> — Signed-in native store catalog (<code>54.7.11-34</code>, avatar masked)</sub>
+      <sub><b>Google Play 商店首页</b> — 原生账号登录成功，首页加载流畅（头像已打码，<code>54.7.11-34</code>）</sub>
     </td>
     <td align="center" width="50%">
       <img src="assets/screenshots/play-store-install.png" alt="Google Play App Listing on ROD-W09" width="380"/><br/>
-      <sub><b>App Listing &amp; Install Ready</b> — Direct native install without VM/container wrappers</sub>
+      <sub><b>应用详情与直接安装</b> — 原生商店直接安装应用，无任何虚拟机/容器套壳</sub>
     </td>
   </tr>
 </table>
 
 ---
 
-## Architecture Overview
+## 核心难点与本方案是如何逐个解决的
+
+1. **为什么普通直接安装 APK 会闪退 / 无法登录？**
+   Google Play 商店需要 `INSTALL_PACKAGES`、`MANAGE_USERS`、`OBSERVE_GRANT_REVOKE_PERMISSIONS` 等系统特权。本方案将系统 `/system/priv-app` 与 `/system/etc/permissions` 复制镜像到 `/data/local/tmp/gms_sys/`，加入 Google 组件后通过 `mount --bind` 覆盖并单次重启 `system_server` 完成系统级注册。
+2. **为什么连着外网，Play 商店却报「离线 / ErrorActivity」？**
+   反编译 MagicOS 8 的 `services-magic.jar` 可知（参考 [`smr518/honor-v8-gms`](https://github.com/smr518/honor-v8-gms)），荣耀 **HAware** 会精准对 `com.google.android.gms` 施加单 UID 断网封锁（`ConnectivityService: HAware Block uid`），而 Play 商店本身未被封锁。本方案通过切换到 `u:r:shell:s0` 上下文并调用 `netpolicy`（事务 `1002`，需 `uid=1000`）与 `network_management`（事务 `1111`，需 `uid=0`）双层放行。
+3. **为什么以前登录总卡在「验证身份」无限循环？**
+   社区修改/debug 签名的 Play 商店会导致 GMS 请求令牌时触发 `UnregisteredOnApiConsole` / `BadAuthentication`。换回**官方原版未修改签名的 Play 商店**（并清理旧残缺账号与三件套缓存后重登）即可一次成功。
+4. **为什么原版 Play 商店在 Android 14 上启动即崩溃？**
+   原版 `targetSdk >= 34` 的 `ForegroundCoordinatorService` 会以 `systemExempted` 类型启动前台服务。执行 `dumpsys deviceidle whitelist +com.android.vending +com.google.android.gms` 将两者加入省电白名单即可消除崩溃，且该名单会持久保存在 `/data/system/deviceidle.xml` 中。
+5. **为什么重启后 Play 商店总是从 `37.6` 重下更新半天、且之前会重载两次？**
+   - `/data/app` 中的自更新包（如 `54.7.11-34`）在重启初期系统还未挂载 `/system/priv-app/Phonesky` 时会被 `PackageManagerService` 清理。`ROD GMS 助手` 会自动将已更新的分包快照到 `/data/local/tmp/gms_sys/vending_update/`，每次重扫后 2 秒内离线恢复 `54.7.11-34` 并补全权限与白名单。
+   - 使用独立 App + 互斥锁 `/data/local/tmp/gms_restore.lock` + `post_rescan.sh` 逃离至 `PID 1` 根 cgroup，保证每次开机**严格只重载 1 次**，且全部配置结束后**自动重新把 App 弹回前台**。
+
+---
+
+## 整体恢复架构图
 
 <p align="center">
   <img src="assets/architecture.svg" alt="ROD-W09 Native GMS Recovery Architecture" width="100%"/>
@@ -73,75 +114,75 @@ See [Technical Notes](docs/TECHNICAL_NOTES.md) for the exact Binder interfaces a
 
 ---
 
-## Repository Layout
+## 仓库目录说明
 
 ```text
 .
-├── AGENTS.md                        # Agent-oriented invariants, safety rules, and verification commands
+├── AGENTS.md                        # 面向 AI Agent 的适用门槛、硬约束与验收命令
 ├── README.md
 ├── LICENSE                          # Apache-2.0
-├── app/                             # Standalone Android manager app (`ROD GMS 助手`, native Shizuku UserService)
+├── app/                             # 独立管理端 Android App（ROD GMS 助手，基于 Shizuku UserService）
 │   ├── AndroidManifest.xml
 │   ├── aidl/com/dytchem/rodgms/
+│   ├── res/
 │   ├── src/com/dytchem/rodgms/
-│   └── build.sh                     # Compiles & signs dist/RODGmsHelper.apk via aapt2 + javac + d8
+│   └── build.sh                     # 使用 aapt2 + javac + d8 + apksigner 编译签名 APK
 ├── assets/
-│   ├── banner.svg                   # Repository hero banner
-│   ├── logo.svg                     # Project emblem
-│   ├── architecture.svg             # Boot-to-Play recovery pipeline diagram
-│   └── screenshots/                 # Sanitized real-device verification screenshots
+│   ├── banner.svg                   # 仓库横幅
+│   ├── logo.svg                     # 项目徽标
+│   ├── architecture.svg             # 架构流程图
+│   └── screenshots/                 # 真机验证截图（已脱敏）
 ├── docs/
-│   ├── REPRODUCE.md                 # End-to-end step-by-step reproduction guide
-│   └── TECHNICAL_NOTES.md           # MagicOS 8 HAware, SELinux, signature, and FGS deep dive
+│   ├── REPRODUCE.md                 # 从零搭建到日常重启使用的完整实操步骤
+│   └── TECHNICAL_NOTES.md           # MagicOS 8 内核、Binder 接口、SELinux 与 Android 14 细节
 ├── tools/
-│   ├── suid.c                       # Static uid/gid privilege dropper for app_process (uid 1000 / 2000)
-│   ├── HonorNetworkControl.java     # Readable Java reference for HAware Binder control
-│   ├── HonorNetworkControl.smali    # Ready-to-assemble Smali source (works directly with smali.jar)
-│   └── build.sh                     # Compiles ARM64 `suid` and `network-control.dex`
+│   ├── suid.c                       # 静态 ARM64 uid/gid 降权包装器（供 uid 1000 / 2000 调用）
+│   ├── HonorNetworkControl.java     # HAware Binder 控制逻辑可读 Java 参考源码
+│   ├── HonorNetworkControl.smali    # 可直接用 smali.jar 汇编的 Smali 源码（免完整 SDK）
+│   └── build.sh                     # 编译 dist/suid 与 dist/network-control.dex
 └── scripts/
-    ├── device/                      # Scripts synced to /data/local/tmp/ (uid=0 / uid=2000)
+    ├── device/                      # 同步至设备 /data/local/tmp/ 执行的核心脚本
     │   ├── unblock_gms.sh
     │   ├── grant_perms_shell.sh
     │   └── post_rescan.sh
-    └── termux/                      # Optional Termux CLI fallback scripts (if not using the APK)
+    └── termux/                      # 可选 Termux CLI 备选脚本（若不使用独立 APK）
 ```
 
 ---
 
-## Quick Start
+## 快速开始与日常使用
 
-1. Build device helpers and the standalone manager APK on a Linux host (requires `aarch64-linux-gnu-gcc`, `smali.jar`, OpenJDK 17, and Android SDK 34 build-tools):
+### 首次编译与部署
+1. 在 Linux / WSL 上编译辅助工具与管理 App（或直接前往 [Releases](https://github.com/Dytchem/honor-pad-v8pro-gms/releases) 下载 `RODGmsHelper.apk`）：
    ```bash
    ./tools/build.sh
    ./app/build.sh
-   # Outputs: dist/suid, dist/network-control.dex, dist/RODGmsHelper.apk
+   # 生成产物：dist/suid、dist/network-control.dex、dist/RODGmsHelper.apk
    ```
-2. Build or obtain `exploit_static` from [`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) (`PROJECT=mtk-SDY-AN00_8.0.0.220`) and deploy it as `/data/local/tmp/gl_sdy`.
-3. Follow [docs/REPRODUCE.md](docs/REPRODUCE.md) to stage `/data/local/tmp/gms_sys`, install `dist/RODGmsHelper.apk`, and perform initial sign-in.
+2. 从 [`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) 获取或编译 `exploit_static`（`PROJECT=mtk-SDY-AN00_8.0.0.220`），推送至平板 `/data/local/tmp/gl_sdy` 并 `chmod 755`。
+3. 按照 [完整复现指南 (`docs/REPRODUCE.md`)](docs/REPRODUCE.md) 准备好 `/data/local/tmp/gms_sys/`，安装 `RODGmsHelper.apk` 并完成首次账号登录。
 
-## Daily Usage After Reboot
-
-Because the bootloader is locked, the bind-mount and HAware unblocking reset on every reboot (your Google account, installed apps, cached Play Store split APKs, and `deviceidle` whitelist stay intact):
-
-1. Open **ROD GMS 助手** (`com.dytchem.rodgms`) on the tablet.
-   - If **Shizuku** is not running yet, tap **「打开 Shizuku」** -> start Wireless Debugging -> return to **ROD GMS 助手**.
-2. Tap **「一键恢复 Google 服务」**:
-   - Acquires an exclusive lock (prevents double reloads), runs GhostLock once, mounts `gms_sys`, reloads `system_server` **once** (~45s), restores any cached Play Store `54.x` split update offline in ~2s (`pm install-create` / `install-commit`), unblocks HAware, grants permissions + `deviceidle` whitelist, and firewalls `:34567`.
-   - **Auto-return**: when finished, the app automatically pops back to the foreground showing **「打开 Google Play 商店」**.
-3. If HAware re-blocks network access later without a reboot, tap **「仅放行网络（不重载）」** inside the app (no desktop reload).
+### 以后每次重启平板后的操作（1 分钟搞定）
+重启后已登录的 Google 账号、已装应用、Play 商店离线更新缓存与省电白名单**全部保留在 `/data` 中**：
+1. 打开 **Shizuku**，通过无线调试点一下 **「启动」**。
+2. 打开桌面的 **ROD GMS 助手**，点击 **「一键恢复 Google 服务」**：
+   - 期间屏幕会短暂黑屏重载桌面 **1 次**（约 45~60 秒）；
+   - 完成后会自动发送通知并**自动把 ROD GMS 助手弹回前台**（此时 Play 商店已是缓存好的新版，网络与权限全部就绪），直接点击 **「打开 Google Play 商店」** 即可。
+3. 若正常使用途中偶发 Play 商店提示离线（HAware 再次限网），打开 **ROD GMS 助手** 点左下角 **「仅放行网络 · 不重载」**，30 秒恢复且不重载桌面。
 
 ---
 
-## Critical Operational Caveats
+## 安全红线与注意事项
 
-- **Never `kill -9` the running `gl_sdy` exploit process**: `gl_sdy` holds reclaimed kernel `rtmutex` UAF state from `CVE-2026-43499`. Force-killing `gl_sdy` tears down its file descriptors/tasks and can trigger an immediate kernel panic reboot (`CONFIG_PANIC_ON_OOPS=y`).
-- **Do not run `setenforce 1` while `gms_sys` (`shell_data_file`) is bind-mounted over `/system/*`**: Flipping SELinux back to `Enforcing` while system binaries/APKs under `/system/priv-app` carry `u:object_r:shell_data_file:s0` causes system service denials (`system_server`/`installd`/`zygote`) and triggers a reboot. Instead, harden externally by filtering non-loopback ingress to TCP `:34567` (`scripts/termux/root-off.sh`). Only run `setenforce 1` after unmounting (`root-off.sh --full`).
-- **Avoid redundant GhostLock runs in the same boot**: [`scripts/termux/root-on.sh`](scripts/termux/root-on.sh) verifies both `/system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk` and `pm list packages -s` via stdout markers (since Shizuku `rish` swallows exit codes) and skips `gl_sdy` if GMS is already mounted unless `--unblock` is explicitly requested.
-- **Keep a clean account state**: If you previously tried logging in with a debug-signed Play Store APK and hit verification loops, remove the broken Google account in Android Settings, `pm clear` Play Store / GSF / GMS, confirm `gservices.db` gets a fresh `android_id`, and sign in cleanly once.
+- **严禁 `kill -9` 强杀正在运行的 `gl_sdy` 进程**：`gl_sdy` 持有 `CVE-2026-43499` 利用后的内核 `rtmutex` UAF 资源，强杀会撕裂状态触发内核 panic 重启。
+- **挂载期间严禁执行 `setenforce 1`**：`/data/local/tmp/gms_sys` 携带 `u:object_r:shell_data_file:s0` 标签，挂载覆盖 `/system/*` 期间切回 Enforcing 会导致系统服务大量拒绝访问并直接重启。正确加固方式是在 `iptables` / `ip6tables` 上拦截非本机（`! -i lo`）对 `:34567` 端口的入站连接（脚本已内置）。
+- **勿在已挂载状态下重复跑完整提权与 `pkill -9 system_server`**：`ROD GMS 助手`（与 `root-on.sh`）均会先检查系统挂载态，已挂载时默认跳过提权以免无谓风险。
 
 ---
 
-## Credits & Upstream References
+## 致谢与上游项目引用
 
-- **Temporary Root Exploit (`CVE-2026-43499`)**: [`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) — kernel offsets and runtime parameters (`mtk-SDY-AN00_8.0.0.220`, `SLIDE_MCAST_SHIFT=15`, `SLIDE_MCAST_OPT=44`) for `ROD-W09`.
-- **MagicOS HAware Network Unblock Method**: [`smr518/honor-v8-gms`](https://github.com/smr518/honor-v8-gms) — original discovery and Java reference for MagicOS `netpolicy` (`1002`/`1003`/`1004`) and `network_management` (`1111`) single-UID unblock.
+- **临时内核提权 (`CVE-2026-43499`)**：[`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) —— 提供面向 `ROD-W09` 同构内核的 `mtk-SDY-AN00_8.0.0.220` 偏移表与 `SLIDE_MCAST_SHIFT=15 / SLIDE_MCAST_OPT=44` 参数。
+- **MagicOS HAware 断网解除方法**：[`smr518/honor-v8-gms`](https://github.com/smr518/honor-v8-gms) —— 首发逆向出 MagicOS `netpolicy` (`1002`/`1003`/`1004`) 与 `network_management` (`1111`) 单 UID 放行接口。
+- **无 Root 系统命令通道**：[`RikkaApps/Shizuku`](https://github.com/RikkaApps/Shizuku) —— 提供稳定的 Android `uid=2000` Binder API 与 `UserService` 机制。
+- **Termux 终端生态**：[`termux/termux-app`](https://github.com/termux/termux-app) / [`termux/termux-widget`](https://github.com/termux/termux-widget) —— 作为可选 CLI/小组件备用方案的底层支撑。
