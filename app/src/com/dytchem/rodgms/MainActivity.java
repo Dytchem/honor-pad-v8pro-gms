@@ -107,8 +107,8 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         returnedFromRescan = getIntent() != null && getIntent().getBooleanExtra("from_rescan", false);
-        configureSystemBars();
         buildUi();
+        configureSystemBars();
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener);
         Shizuku.addBinderDeadListener(binderDeadListener);
         Shizuku.addRequestPermissionResultListener(permListener);
