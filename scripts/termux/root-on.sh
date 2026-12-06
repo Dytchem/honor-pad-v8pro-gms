@@ -1,6 +1,8 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # One-tap native GMS restore + HAware unblock for HONOR Pad V8 Pro (ROD-W09).
 # Usage: bash ~/gms/root-on.sh [--keep-permissive] [--boot]
+# NOTE: Shizuku `rish` swallows remote exit codes and returns 0 on stdout/stderr,
+# so all remote predicates MUST inspect stdout markers via `rtest` rather than `$?`.
 set -u
 RISH="$HOME/rish"
 GMSDIR="$HOME/gms"
@@ -20,6 +22,7 @@ WARN(){ printf "\033[1;33m[!]\033[0m %s\n" "$*"; }
 ERR(){ printf "\033[1;31m[!]\033[0m %s\n" "$*"; }
 rsend(){ printf "%s\nexit\n" "$1" | nc -w 5 127.0.0.1 $PORT 2>/dev/null; }
 rhas(){ nc -z -w 2 127.0.0.1 $PORT 2>/dev/null; }
+rtest(){ "$RISH" </dev/null -c "($1) >/dev/null 2>&1 && echo __RTEST_OK__" 2>/dev/null | grep -F "__RTEST_OK__" >/dev/null; }
 shizuku_ok(){ "$RISH" </dev/null -c "id" 2>/dev/null | grep -F "uid=2000" >/dev/null; }
 
 MSG "检查 Shizuku 状态..."
@@ -50,17 +53,17 @@ for f in unblock_gms.sh grant_perms_shell.sh post_rescan.sh; do
   fi
 done
 for b in gl_sdy suid network-control.dex; do
-  if [ -f "$GMSDIR/$b" ] && ! "$RISH" </dev/null -c "test -s /data/local/tmp/$b" 2>/dev/null; then
+  if [ -f "$GMSDIR/$b" ] && ! rtest "test -s /data/local/tmp/$b"; then
     "$RISH" -c "cat > /data/local/tmp/$b && chmod 755 /data/local/tmp/$b" < "$GMSDIR/$b"
   fi
 done
-"$RISH" </dev/null -c "test -x $EXP && test -f /data/local/tmp/gms_sys/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk" 2>/dev/null || {
+if ! rtest "test -x $EXP && test -f /data/local/tmp/gms_sys/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk"; then
   ERR "缺少必要文件（gl_sdy 或 /data/local/tmp/gms_sys），请参考 docs/REPRODUCE.md 完成初次部署"
   exit 1
-}
+fi
 
-# 若 GMS 已处于系统挂载态，跳过 GhostLock 以避免重复触发 panic 风险
-if "$RISH" </dev/null -c "pm list packages -s | grep -q com.google.android.gms" 2>/dev/null; then
+# 若 GMS 已挂载在系统分区且处于 system app 状态，跳过 GhostLock 以避免重复触发 panic 风险
+if rtest "test -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk && pm list packages -s | grep -q '^package:com\\.google\\.android\\.gms\$'"; then
   MSG "GMS 已挂载在系统中，跳过提权，补全权限与省电白名单..."
   "$RISH" </dev/null -c "sh /data/local/tmp/grant_perms_shell.sh"
   if [ $KEEP_PERMISSIVE -eq 0 ] && rhas; then
@@ -74,7 +77,7 @@ MSG "启动 GhostLock 临时 root (约 20~60 秒)..."
 if rhas; then
   MSG "临时 root 会话已在运行，跳过提权"
 else
-  nohup "$RISH" -c "cd /data/local/tmp; export KSU_RUNDIR=/data/local/tmp/glrun_sdy; export SLIDE_MCAST_SHIFT=15; export SLIDE_MCAST_OPT=44; exec $EXP </dev/null >/data/local/tmp/gl.log 2>&1" </dev/null >/dev/null 2>&1 &
+  nohup "$RISH" </dev/null -c "cd /data/local/tmp; export KSU_RUNDIR=/data/local/tmp/glrun_sdy; export SLIDE_MCAST_SHIFT=15; export SLIDE_MCAST_OPT=44; exec $EXP </dev/null >/data/local/tmp/gl.log 2>&1" </dev/null >/dev/null 2>&1 &
   ok=0
   for i in $(seq 1 60); do
     if rhas; then ok=1; break; fi
@@ -96,7 +99,7 @@ rsend "rm -f /data/local/tmp/post_rescan.log; setsid /system/bin/sh /data/local/
 sleep 45
 done_ok=0
 for i in $(seq 1 45); do
-  if "$RISH" </dev/null -c "grep -q POST_RESCAN_DONE /data/local/tmp/post_rescan.log 2>/dev/null" 2>/dev/null; then
+  if rtest "grep -q POST_RESCAN_DONE /data/local/tmp/post_rescan.log"; then
     done_ok=1
     break
   fi
@@ -105,7 +108,7 @@ done
 
 if [ $done_ok -eq 1 ]; then
   MSG "✅ 恢复完成：GMS 已挂载、网络已放行、权限与白名单已授予！"
-  "$RISH" </dev/null -c "grep -E \"GMS_SYS_READY|After restricted|SHELL_GRANT_DONE|SELINUX=|PORT_34567\" /data/local/tmp/post_rescan.log 2>/dev/null" || true
+  "$RISH" </dev/null -c "grep -E 'GMS_SYS_READY|After restricted|SHELL_GRANT_DONE|SELINUX=|PORT_34567' /data/local/tmp/post_rescan.log 2>/dev/null" || true
 else
   WARN "后台仍在收尾中；如 30 秒后 Play 商店仍离线，请查看 /data/local/tmp/post_rescan.log"
 fi
