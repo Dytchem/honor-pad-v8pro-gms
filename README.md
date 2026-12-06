@@ -80,6 +80,11 @@ See [Technical Notes](docs/TECHNICAL_NOTES.md) for the exact Binder interfaces a
 ├── AGENTS.md                        # Agent-oriented invariants, safety rules, and verification commands
 ├── README.md
 ├── LICENSE                          # Apache-2.0
+├── app/                             # Standalone Android manager app (`ROD GMS 助手`, native Shizuku UserService)
+│   ├── AndroidManifest.xml
+│   ├── aidl/com/dytchem/rodgms/
+│   ├── src/com/dytchem/rodgms/
+│   └── build.sh                     # Compiles & signs dist/RODGmsHelper.apk via aapt2 + javac + d8
 ├── assets/
 │   ├── banner.svg                   # Repository hero banner
 │   ├── logo.svg                     # Project emblem
@@ -98,34 +103,32 @@ See [Technical Notes](docs/TECHNICAL_NOTES.md) for the exact Binder interfaces a
     │   ├── unblock_gms.sh
     │   ├── grant_perms_shell.sh
     │   └── post_rescan.sh
-    └── termux/                      # On-device automation for Termux + Termux:Boot + Termux:Widget
-        ├── root-on.sh
-        ├── root-off.sh
-        ├── auto_restore.sh
-        ├── shortcut-restore-google.sh
-        ├── boot-gms-restore
-        └── boot-sshd
+    └── termux/                      # Optional Termux CLI fallback scripts (if not using the APK)
 ```
 
 ---
 
 ## Quick Start
 
-1. Build device helpers on a Linux host (requires `aarch64-linux-gnu-gcc` and `smali.jar`):
+1. Build device helpers and the standalone manager APK on a Linux host (requires `aarch64-linux-gnu-gcc`, `smali.jar`, OpenJDK 17, and Android SDK 34 build-tools):
    ```bash
    ./tools/build.sh
+   ./app/build.sh
+   # Outputs: dist/suid, dist/network-control.dex, dist/RODGmsHelper.apk
    ```
-2. Build or obtain `exploit_static` from [`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) (`PROJECT=mtk-SDY-AN00_8.0.0.220`) and deploy it as `/data/local/tmp/gl_sdy` (plus `~/gms/gl_sdy`).
-3. Follow [docs/REPRODUCE.md](docs/REPRODUCE.md) to stage `/data/local/tmp/gms_sys`, deploy `scripts/device/*` & `scripts/termux/*`, and perform initial sign-in.
+2. Build or obtain `exploit_static` from [`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) (`PROJECT=mtk-SDY-AN00_8.0.0.220`) and deploy it as `/data/local/tmp/gl_sdy`.
+3. Follow [docs/REPRODUCE.md](docs/REPRODUCE.md) to stage `/data/local/tmp/gms_sys`, install `dist/RODGmsHelper.apk`, and perform initial sign-in.
 
 ## Daily Usage After Reboot
 
-Because the bootloader is locked, the bind-mount and HAware unblocking reset on every reboot (your Google account, installed apps, and `deviceidle` whitelist stay intact in `/data`):
+Because the bootloader is locked, the bind-mount and HAware unblocking reset on every reboot (your Google account, installed apps, cached Play Store split APKs, and `deviceidle` whitelist stay intact):
 
-1. Tap the **Termux:Widget** desktop shortcut **`恢复Google`** (or run `gms` in Termux).
-   - If **Shizuku** is not running yet, the script opens Shizuku automatically — tap **Start** (Wireless Debugging) and recovery proceeds automatically (~60–90s, with one brief desktop reload).
-   - If you start Shizuku within ~2 minutes after boot, `Termux:Boot` (`boot-gms-restore`) runs the same recovery automatically in the background.
-2. If GMS is already mounted later in the session and HAware re-blocks network access, run `gms --unblock` to re-allow `netpolicy`/`network_management` in ~30s **without** restarting `system_server`.
+1. Open **ROD GMS 助手** (`com.dytchem.rodgms`) on the tablet.
+   - If **Shizuku** is not running yet, tap **「打开 Shizuku」** -> start Wireless Debugging -> return to **ROD GMS 助手**.
+2. Tap **「一键恢复 Google 服务」**:
+   - Acquires an exclusive lock (prevents double reloads), runs GhostLock once, mounts `gms_sys`, reloads `system_server` **once** (~45s), restores any cached Play Store `54.x` split update offline in ~2s (`pm install-create` / `install-commit`), unblocks HAware, grants permissions + `deviceidle` whitelist, and firewalls `:34567`.
+   - **Auto-return**: when finished, the app automatically pops back to the foreground showing **「打开 Google Play 商店」**.
+3. If HAware re-blocks network access later without a reboot, tap **「仅放行网络（不重载）」** inside the app (no desktop reload).
 
 ---
 

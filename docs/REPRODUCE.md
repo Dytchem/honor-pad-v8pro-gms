@@ -8,13 +8,15 @@ This guide walks through setting up native GMS and Google Play Store from scratc
 
 ### On your Linux / WSL build host
 - `aarch64-linux-gnu-gcc` (cross-compiler for static ARM64 binary `suid`)
-- Java (`java`) + `smali.jar` (to assemble `HonorNetworkControl.smali` into `network-control.dex`)
+- Java 17 (`openjdk-17-jdk-headless`) + `smali.jar` (to assemble `network-control.dex`)
+- Android SDK 34 (`platforms;android-34` + `build-tools;34.0.0`) to compile & sign `RODGmsHelper.apk`
 - `adb` (for initial setup)
 - [`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) (`exploit_static` built with `PROJECT=mtk-SDY-AN00_8.0.0.220` or downloaded from upstream Releases)
 
 ### On the tablet
 - Install **Shizuku** (start via Wireless Debugging)
-- Install **Termux**, **Termux:Widget**, and **Termux:Boot** (same signing source, e.g., F-Droid or GitHub Releases)
+- Install **`RODGmsHelper.apk`** (`ROD GMS 助手`, built from `app/`)
+- *(Optional CLI fallback)* **Termux**, **Termux:Widget**, and **Termux:Boot** (do **not** enable `boot-gms-restore` if using `ROD GMS 助手`)
 - Prepare Google APKs (do **not** use re-signed or debug-patched APKs):
   1. **Official Google-signed `Phonesky.apk`** (e.g., `37.6.24-21` signed with `e3ca78d8`, or latest matching official Google signature)
   2. **Official Google-signed `PrebuiltGmsCore.apk`** (`26.44.32 (190400-1015688330)` universal `nodpi` ARM64 APK from APKMirror)
@@ -26,13 +28,14 @@ This guide walks through setting up native GMS and Google Play Store from scratc
 
 ---
 
-## 1. Build Device Helpers
+## 1. Build Device Helpers & Manager APK
 
-Clone this repository and build `suid` + `network-control.dex`:
+Clone this repository and build `suid`, `network-control.dex`, and `RODGmsHelper.apk`:
 
 ```bash
 ./tools/build.sh
-# Outputs: dist/suid and dist/network-control.dex
+./app/build.sh
+# Outputs: dist/suid, dist/network-control.dex, dist/RODGmsHelper.apk
 ```
 
 ---
@@ -76,43 +79,37 @@ Wait until **after** GhostLock mounts `/data/local/tmp/gms_sys` before running `
 
 ---
 
-## 3. Deploy Termux One-Tap & Auto-Restore Scripts
+## 3. Install `RODGmsHelper.apk` (Recommended)
 
-1. Configure `rish` in Termux (`~/rish` + `~/rish_shizuku.dex` exported from Shizuku -> Use Shizuku in terminal apps).
-2. In Termux, create `~/gms/` and copy both `dist/` binaries, `gl_sdy`, `scripts/device/*.sh`, and `scripts/termux/{root-on.sh,root-off.sh,auto_restore.sh}` into `~/gms/`. Having copies inside `~/gms/` ensures recovery still works if `/data/local/tmp` is cleaned.
-3. Install the desktop widget and boot scripts:
-   ```bash
-   mkdir -p ~/.shortcuts ~/.termux/boot ~/bin
-   cp scripts/termux/shortcut-restore-google.sh ~/.shortcuts/恢复Google.sh
-   cp scripts/termux/boot-gms-restore ~/.termux/boot/gms-restore
-   cp scripts/termux/boot-sshd ~/.termux/boot/sshd
-   printf '#!/data/data/com.termux/files/usr/bin/bash\nexec bash "$HOME/gms/root-on.sh" "$@"\n' > ~/bin/gms
-   chmod 755 ~/gms/*.sh ~/.shortcuts/恢复Google.sh ~/.termux/boot/* ~/bin/gms
-   ```
-4. Add a **Termux:Widget** widget to your home screen so you see **恢复Google** directly on the desktop.
+Install the standalone manager app (`dist/RODGmsHelper.apk`), which bundles `suid`, `network-control.dex`, and `scripts/device/*.sh` inside its assets and talks natively to Shizuku:
+
+```bash
+adb install -g -r dist/RODGmsHelper.apk
+```
+
+*(Optional Termux CLI fallback: if you prefer shell scripts over the APK, copy `dist/{suid,network-control.dex}`, `gl_sdy`, and `scripts/device/*.sh` into `~/gms/`, copy `scripts/termux/shortcut-restore-google.sh` to `~/.shortcuts/恢复Google.sh`, and avoid enabling `boot-gms-restore` alongside the APK.)*
 
 ---
 
-## 4. First Activation & Google Account Sign-In
+## 4. First Activation, Google Sign-In & Caching Play Store Updates
 
 1. Open **Shizuku** -> start via Wireless Debugging.
-2. Tap **恢复Google** on the tablet home screen (or run `gms` in Termux).
-3. Wait ~60–90 seconds:
+2. Open **ROD GMS 助手** (`com.dytchem.rodgms`) -> grant Shizuku permission (**Always allow**).
+3. Tap **「一键恢复 Google 服务」** and wait ~60–90 seconds:
    - GhostLock gains temporary root on `127.0.0.1:34567`.
    - `gms_sys/{priv-app,permissions}` is bind-mounted over `/system/{priv-app,etc/permissions}`.
-   - `post_rescan.sh` moves to PID 1 cgroups, restarts `system_server`, waits for `com.google.android.gms` to appear in `pm list packages -s`, unblocks HAware (`netpolicy:1002` + `network_management:1111`), grants runtime permissions + `deviceidle` whitelist, and firewalls `:34567` to loopback (keeping `gl_sdy` intact and SELinux `Permissive` so bind-mounted APKs are not denied).
-4. Open **Google Play Store** and sign into your Google account.
+   - `post_rescan.sh` moves to PID 1 cgroups, restarts `system_server` **once**, waits for `com.google.android.gms` in `pm list packages -s`, restores any cached `vending_update/` APKs offline, unblocks HAware (`netpolicy:1002` + `network_management:1111`), grants runtime permissions + `deviceidle` whitelist, firewalls `:34567` to loopback, and **automatically relaunches `ROD GMS 助手`** when finished.
+4. Open **Google Play Store**, sign into your Google account, and allow Play Store to self-update once (e.g., to `54.7.11-34`).
+5. Return to **ROD GMS 助手** and tap **「缓存新版 Play + 授权」** once. This snapshots the updated Play Store split APKs into `/data/local/tmp/gms_sys/vending_update/` (~73 MB) so future reboots restore the latest Play Store offline in ~2 seconds without re-downloading.
 
 ---
 
 ## 5. After Any Future Reboot
 
-Because the bootloader is locked, the bind-mount and HAware unblocking reset when the tablet reboots (`deviceidle whitelist` and your Google login/app data remain intact in `/data`):
-
-1. Unlock tablet and tap **Shizuku -> Start** (Wireless Debugging).
-2. Tap **恢复Google** on your home screen (or if you started Shizuku within 2 minutes of boot, `Termux:Boot` + `auto_restore.sh` handles it automatically).
-3. Play Store and GMS resume working with existing accounts and apps intact.
-4. If HAware re-blocks GMS network access later without a reboot, run `gms --unblock` in Termux (unblocks in ~30s without restarting the desktop/framework).
+1. Unlock tablet -> start **Shizuku** (Wireless Debugging).
+2. Open **ROD GMS 助手** -> tap **「一键恢复 Google 服务」**.
+3. After one brief desktop reload (~45–60s), **ROD GMS 助手** automatically pops back up showing **「打开 Google Play 商店」** — already updated, unblocked, and whitelisted.
+4. If HAware re-blocks GMS network access later without a reboot, tap **「仅放行网络（不重载）」** (takes ~30s, zero desktop reload).
 
 ---
 

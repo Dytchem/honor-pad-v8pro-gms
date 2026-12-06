@@ -80,9 +80,9 @@ Unlike older Android setups, PID 1 `/proc/1/environ` and `/init.environ.rc` on `
 
 ---
 
-## 8. Post-Reboot Play Store Self-Update & `RecoveryModeActivity`
+## 8. Post-Reboot Play Store Self-Update Persistence (`vending_update` & `RecoveryModeActivity`)
 
-When an official base `Phonesky.apk` (`37.6.24`) is active, Play Store automatically self-updates over Google networks into `/data/app/...` (e.g., `54.7.11-34`). On a subsequent reboot—before the bind-mount is restored—`PackageManagerService` prunes the orphaned `/data/app` update while keeping `/data/data/com.android.vending`. Upon re-mounting `37.6.24`, Play Store may briefly display `RecoveryModeActivity` (*"Google Play 商店正在更新，请稍候…"*):
+When an official base `Phonesky.apk` (`37.6.24`) is active, Play Store self-updates over Google networks into split APKs under `/data/app/...` (e.g., `54.7.11-34`, `versionCode=85471140`). On a subsequent reboot—before the bind-mount is restored—`PackageManagerService` prunes the orphaned `/data/app` update while keeping `/data/data/com.android.vending`. Upon re-mounting `37.6.24`, Play Store sees a version downgrade mismatch and shows `RecoveryModeActivity` (*"Google Play 商店正在更新，请稍候…"*), forcing a slow re-download every reboot (and risking a crash before permissions re-apply).
 
-- Once `UID 10223` is unblocked, Play Store typically re-downloads the self-update in the background within ~15–30 seconds and resumes at `MainActivity`/`AssetBrowserActivity`.
-- If `RecoveryModeActivity` remains stuck after a downgrade mismatch, run `pm clear com.android.vending` and re-run `grant_perms_shell.sh` (this clears only Play Store's local cache and preserves the Google account in `accounts_ce.db`).
+- **Offline Split Restore**: `RODGmsHelper` (`ShellWorker.snapshotVendingUpdate()`) snapshots the updated `/data/app/.../*.apk` splits into `/data/local/tmp/gms_sys/vending_update/` with `.version`. Immediately after `system_server` finishes rescanning `/system/priv-app/Phonesky`, [`post_rescan.sh`](../scripts/device/post_rescan.sh) performs a local `pm install-create -r -g` / `install-write` / `install-commit` (~2–3s offline) and then runs `grant_perms_shell.sh` on the restored `54.7.11-34` before re-launching the manager UI.
+- **Manual Fallback**: If `RecoveryModeActivity` is ever stuck without cached splits, run `pm clear com.android.vending` and re-run `grant_perms_shell.sh` (preserves the Google account in `accounts_ce.db`).

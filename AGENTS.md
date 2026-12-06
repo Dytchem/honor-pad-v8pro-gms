@@ -32,10 +32,11 @@ Abort if `uname -r` differs; GhostLock uses hardcoded kernel offsets and `CONFIG
 | `GhostLock` (`zoufish/GhostLock-ROD-W09`) | `/data/local/tmp/gl_sdy` & `~/gms/gl_sdy` | Temporary `uid=0` TCP shell on `:34567` |
 | `tools/suid.c` -> `suid` | `/data/local/tmp/suid` & `~/gms/suid` | Drops `uid=0` to `1000` (`system`) or `2000` (`shell`) |
 | `tools/HonorNetworkControl.smali` -> `network-control.dex` | `/data/local/tmp/network-control.dex` & `~/gms/network-control.dex` | Binder CLI (`inspect`, `probe`, `allow-policy`, `allow-packets`) |
-| `scripts/device/unblock_gms.sh` | `/data/local/tmp/unblock_gms.sh` & `~/gms/unblock_gms.sh` | Dynamically resolves GMS/Play UIDs from `/data/system/packages.list` and unblocks HAware |
-| `scripts/device/grant_perms_shell.sh` | `/data/local/tmp/grant_perms_shell.sh` & `~/gms/grant_perms_shell.sh` | Grants missing runtime permissions + adds both packages to `deviceidle whitelist` |
-| `scripts/device/post_rescan.sh` | `/data/local/tmp/post_rescan.sh` & `~/gms/post_rescan.sh` | Cgroup-escaped framework rescan, unblock, permission grant, and `:34567` loopback firewall |
-| `scripts/termux/*` | `~/gms/`, `~/.shortcuts/`, `~/.termux/boot/` | On-device recovery (`Termux:Widget`) and `Termux:Boot` auto-restore |
+| `app/` -> `dist/RODGmsHelper.apk` | Installed (`com.dytchem.rodgms`) | Standalone Android recovery UI + native Shizuku `UserService` (`uid=2000`), bundles tools/scripts |
+| `scripts/device/unblock_gms.sh` | `/data/local/tmp/unblock_gms.sh` | Dynamically resolves GMS/Play UIDs from `/data/system/packages.list` and unblocks HAware |
+| `scripts/device/grant_perms_shell.sh` | `/data/local/tmp/grant_perms_shell.sh` | Grants missing runtime permissions + adds both packages to `deviceidle whitelist` |
+| `scripts/device/post_rescan.sh` | `/data/local/tmp/post_rescan.sh` | Cgroup-escaped rescan, offline `vending_update` split restore, unblock, perms, `:34567` firewall, auto-relaunch APK |
+| `scripts/termux/*` | `~/gms/` (optional fallback) | Termux CLI fallback if standalone APK is not used (avoid running `Termux:Boot` concurrently with APK) |
 
 ## 4. Verification Matrix
 

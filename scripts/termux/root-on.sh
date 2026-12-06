@@ -124,7 +124,7 @@ MSG "挂载 GMS systemless 目录..."
 rsend "mount --bind /data/local/tmp/gms_sys/priv-app /system/priv-app 2>/dev/null || true; mount --bind /data/local/tmp/gms_sys/permissions /system/etc/permissions 2>/dev/null || true; echo MOUNT_OK" | grep -q "MOUNT_OK" && MSG "挂载完成" || WARN "挂载回显异常，继续重扫"
 
 MSG "启动后台单次重扫与 HAware 网络放行（期间桌面会黑屏重启约 1 分钟，属正常现象）..."
-rsend "rm -f /data/local/tmp/post_rescan.log; setsid /system/bin/sh /data/local/tmp/post_rescan.sh </dev/null >/dev/null 2>&1 &" >/dev/null
+rsend "rm -f /data/local/tmp/post_rescan.log; setsid /system/bin/sh /data/local/tmp/post_rescan.sh none </dev/null >/dev/null 2>&1 &" >/dev/null
 
 sleep 45
 done_ok=0
