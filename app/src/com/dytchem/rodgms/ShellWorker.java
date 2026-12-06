@@ -128,17 +128,10 @@ public class ShellWorker extends IShellWorker.Stub {
     }
 
     private static String snapshotVendingUpdate() {
-        String info = execShell(
-                "dumpsys package com.android.vending | awk -F= '" +
-                        "/codePath=\\/data\\/app\\//{cp=$2} " +
-                        "/versionCode=/{split($2,a,\" \"); vc=a[1]; if(cp!=\"\"){print cp \"|\" vc; exit}}'");
-        info = info.trim();
-        if (info.isEmpty() || !info.contains("|")) {
-            return "NO_DATA_APP_UPDATE";
-        }
-        String[] parts = info.split("\\|", 2);
-        String codePath = parts[0].trim();
-        String versionCode = parts[1].trim();
+        String codePath = execShell(
+                "dumpsys package com.android.vending | sed -n 's/.*codePath=\\(\\/data\\/app\\/[^ ]*\\).*/\\1/p' | head -n 1").trim();
+        String versionCode = execShell(
+                "dumpsys package com.android.vending | awk -F= '/versionCode=/{split($2,a,\" \"); print a[1]; exit}'").trim();
         if (codePath.isEmpty() || versionCode.isEmpty()) {
             return "NO_DATA_APP_UPDATE";
         }
@@ -147,12 +140,16 @@ public class ShellWorker extends IShellWorker.Stub {
         if (versionCode.equals(curCached) && "OK".equals(baseExists)) {
             return "CACHE_CURRENT (" + versionCode + ")";
         }
+        String tmpStage = VENDING_CACHE + ".tmp";
         String res = execShell(
-                "mkdir -p '" + VENDING_CACHE + "' && rm -f '" + VENDING_CACHE + "'/*.apk && " +
-                        "cp -f '" + codePath + "'/*.apk '" + VENDING_CACHE + "/' && " +
-                        "chmod 644 '" + VENDING_CACHE + "'/*.apk && " +
-                        "printf '%s\\n' '" + versionCode + "' > '" + VENDING_CACHE + "/.version' && " +
-                        "chmod 644 '" + VENDING_CACHE + "/.version' && echo SNAPSHOT_OK");
+                "rm -rf '" + tmpStage + "' && mkdir -p '" + tmpStage + "' && " +
+                        "cp -f '" + codePath + "'/*.apk '" + tmpStage + "/' && " +
+                        "test -s '" + tmpStage + "/base.apk' && " +
+                        "chmod 644 '" + tmpStage + "'/*.apk && " +
+                        "printf '%s\\n' '" + versionCode + "' > '" + tmpStage + "/.version' && " +
+                        "chmod 644 '" + tmpStage + "/.version' && " +
+                        "rm -rf '" + VENDING_CACHE + "' && mv '" + tmpStage + "' '" + VENDING_CACHE + "' && " +
+                        "echo SNAPSHOT_OK");
         return res.contains("SNAPSHOT_OK") ? "SNAPSHOT_OK (" + versionCode + ")" : "SNAPSHOT_ERR: " + res.trim();
     }
 
