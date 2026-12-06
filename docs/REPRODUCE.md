@@ -119,6 +119,7 @@ Because the bootloader is locked, the bind-mount and HAware unblocking reset whe
 
 | Symptom | Root Cause | Fix |
 | --- | --- | --- |
+| Play Store shows `"Google Play 商店正在更新，请稍候…"` (`RecoveryModeActivity`) after a reboot | Play Store had auto-updated in `/data/app` (`54.x`), which was pruned on reboot before `/system/priv-app/Phonesky` (`37.6.24`) was bind-mounted | Run `pm clear com.android.vending` and re-run `grant_perms_shell.sh` (does **not** remove your Google account) |
 | Play Store opens `ErrorActivity` / `"You're offline"` | HAware blocked GMS UID after framework boot | Run `unblock_gms.sh` via root shell and verify `Before restricted=true` -> `After restricted=false` |
 | Endless Google sign-in verification loop (`confirmidentifier`) | Stale half-authenticated account from a mismatched/debug Play Store signature | Settings -> Users & accounts -> Remove Google account; run `pm clear` on `com.android.vending`, `com.google.android.gsf`, `com.google.android.gms`; re-run `grant_perms_shell.sh`; trigger Checkin; sign in cleanly once |
 | Play Store force-closes immediately after first sign-in or launch | Android 14 `ForegroundCoordinatorService` requires `deviceidle` exemption for `FOREGROUND_SERVICE_SYSTEM_EXEMPTED` | Run `dumpsys deviceidle whitelist +com.android.vending +com.google.android.gms` |
