@@ -1,6 +1,6 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # One-tap native GMS restore + HAware unblock for HONOR Pad V8 Pro (ROD-W09).
-# Usage: bash ~/gms/root-on.sh [--keep-permissive] [--boot]
+# Usage: bash ~/gms/root-on.sh [--unblock] [--keep-permissive] [--boot]
 # NOTE:
 #   1) Shizuku `rish` swallows remote exit codes (always returns 0), so predicates check stdout markers.
 #   2) Rapid consecutive `rish` invocations can occasionally return empty output; `rtest` distinguishes
@@ -10,10 +10,12 @@ RISH="$HOME/rish"
 GMSDIR="$HOME/gms"
 EXP=/data/local/tmp/gl_sdy
 PORT=34567
+UNBLOCK_ONLY=0
 KEEP_PERMISSIVE=0
 BOOT_MODE=0
 for arg in "$@"; do
   case "$arg" in
+    --unblock) UNBLOCK_ONLY=1 ;;
     --keep-permissive) KEEP_PERMISSIVE=1 ;;
     --boot) BOOT_MODE=1 ;;
   esac
@@ -81,15 +83,15 @@ if ! rtest "test -x $EXP && test -f /data/local/tmp/gms_sys/priv-app/PrebuiltGms
   exit 1
 fi
 
-# 若 GMS 已挂载在系统分区且处于 system app 状态，跳过 GhostLock 以避免重复触发 panic 风险
+# 若 GMS 已挂载在系统分区且处于 system app 状态，默认跳过提权；传入 --unblock 时仅放行 HAware（不重扫框架）
 if rtest "test -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk && pm list packages -s | grep -q '^package:com\\.google\\.android\\.gms\$'"; then
-  MSG "GMS 已挂载在系统中，跳过提权，补全权限与省电白名单..."
-  "$RISH" </dev/null -c "sh /data/local/tmp/grant_perms_shell.sh"
-  if [ $KEEP_PERMISSIVE -eq 0 ] && rhas; then
-    bash "$GMSDIR/root-off.sh"
+  if [ $UNBLOCK_ONLY -eq 0 ]; then
+    MSG "GMS 已挂载在系统中，跳过提权，补全权限与省电白名单（如需强制放行网络可加 --unblock）..."
+    "$RISH" </dev/null -c "sh /data/local/tmp/grant_perms_shell.sh"
+    MSG "✅ Google Play 服务已就绪！"
+    exit 0
   fi
-  MSG "✅ Google Play 服务已就绪！"
-  exit 0
+  MSG "GMS 已挂载在系统中，准备按 --unblock 放行 HAware 网络（不重启框架）..."
 fi
 
 MSG "启动 GhostLock 临时 root (约 20~60 秒)..."
@@ -107,6 +109,15 @@ else
     exit 2
   fi
   MSG "临时 root 已就绪"
+fi
+
+if [ $UNBLOCK_ONLY -eq 1 ] && rtest "test -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk && pm list packages -s | grep -q '^package:com\\.google\\.android\\.gms\$'"; then
+  MSG "执行 HAware 网络放行与权限补全..."
+  rsend "sh /data/local/tmp/unblock_gms.sh; echo UNBLOCK_EXIT=\$?"
+  "$RISH" </dev/null -c "sh /data/local/tmp/grant_perms_shell.sh"
+  bash "$GMSDIR/root-off.sh"
+  MSG "✅ HAware 放行完成！"
+  exit 0
 fi
 
 MSG "挂载 GMS systemless 目录..."
