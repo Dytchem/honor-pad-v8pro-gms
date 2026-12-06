@@ -1,0 +1,11 @@
+#!/data/data/com.termux/files/usr/bin/bash
+if ! pgrep -x sshd >/dev/null 2>&1; then
+  setsid sshd -D -p 2222 >>"$HOME/sshd.log" 2>&1 &
+fi
+(
+  while sleep 60; do
+    if ! pgrep -x sshd >/dev/null 2>&1; then
+      setsid sshd -D -p 2222 >>"$HOME/sshd.log" 2>&1 &
+    fi
+  done
+) >/dev/null 2>&1 &

@@ -1,0 +1,54 @@
+# Agent Instructions (`honor-pad-v8pro-gms`)
+
+This document specifies exact preconditions, invariants, file contracts, and verification commands for AI coding/device agents reproducing or maintaining native GMS on **HONOR Pad V8 Pro (`ROD-W09`)**.
+
+## 1. Applicability Gate (Check Before Acting)
+
+Verify target device identity before running GhostLock or applying MagicOS HAware transactions:
+
+- Device model: `getprop ro.product.model` == `ROD-W09`
+- Android SDK: `getprop ro.build.version.sdk` == `34`
+- Kernel string: `uname -r` == `5.10.66-android12-9-ge639f4185278` (exact match required for `GhostLock-ROD-W09` `mtk-SDY-AN00_8.0.0.220` offsets)
+
+Abort if `uname -r` differs; GhostLock uses hardcoded kernel offsets and `CONFIG_PANIC_ON_OOPS=y` will crash mismatches.
+
+## 2. Hard Invariants (Do Not Violate)
+
+1. **NEVER `kill -9` `gl_sdy`**: Leave the GhostLock exploit process alive until reboot. Hardening means setting `setenforce 1` and filtering non-loopback ingress to TCP `:34567` (`iptables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP`).
+2. **NEVER run GhostLock twice unnecessarily in one boot**: Always check `pm list packages -s | grep -q com.google.android.gms` before spawning `gl_sdy`.
+3. **NEVER use debug-signed or `apktool`-rebuilt `com.android.vending`**: Use only an unmodified Google-signed Play Store APK (e.g., original `e3ca78d8` signature). Modified signatures cause `UnregisteredOnApiConsole` / `BadAuthentication` during OAuth token exchange.
+4. **ALWAYS switch SELinux domain to `u:r:shell:s0` before `app_process` Binder calls**: `gl_sdy` executes in `u:r:kernel:s0`, which `servicemanager` denies on MagicOS 8. Write `u:r:shell:s0` to `/proc/self/attr/current`, then run `suid 1000 1000` for `netpolicy:1002` and `uid=0` for `network_management:1111`.
+5. **ALWAYS place `PrebuiltGmsCore` `26.44.32+` directly in `gms_sys/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk`**: An `/data/app` update layered over an older `23.x` base is pruned by `PackageManagerService` on reboot before `/system/priv-app` is re-mounted.
+6. **ALWAYS keep `com.android.vending` and `com.google.android.gms` in `deviceidle whitelist`**: Prevents Android 14 `ForegroundServiceStartNotAllowedException` / `SecurityException` on `FOREGROUND_SERVICE_SYSTEM_EXEMPTED`.
+7. **ALWAYS detach `post_rescan.sh` into PID 1 cgroups before `pkill -9 system_server`**: Write `$$` to `/sys/fs/cgroup/cgroup.procs` and available `/dev/*/cgroup.procs` controllers using `setsid`. Otherwise `pkill -9 system_server` terminates child processes inside Shizuku/app cgroups mid-script.
+8. **ALWAYS restore `persist.log.tag` to `S`** after temporary debugging (`setprop persist.log.tag D`).
+
+## 3. Component Mapping
+
+| Artifact | Deployed Path on Tablet | Role |
+| --- | --- | --- |
+| `GhostLock` (`zoufish/GhostLock-ROD-W09`) | `/data/local/tmp/gl_sdy` & `~/gms/gl_sdy` | Temporary `uid=0` TCP shell on `:34567` |
+| `tools/suid.c` -> `suid` | `/data/local/tmp/suid` & `~/gms/suid` | Drops `uid=0` to `1000` (`system`) or `2000` (`shell`) |
+| `tools/HonorNetworkControl.smali` -> `network-control.dex` | `/data/local/tmp/network-control.dex` & `~/gms/network-control.dex` | Binder CLI (`inspect`, `probe`, `allow-policy`, `allow-packets`) |
+| `scripts/device/unblock_gms.sh` | `/data/local/tmp/unblock_gms.sh` & `~/gms/unblock_gms.sh` | Dynamically resolves GMS/Play UIDs from `/data/system/packages.list` and unblocks HAware |
+| `scripts/device/grant_perms_shell.sh` | `/data/local/tmp/grant_perms_shell.sh` & `~/gms/grant_perms_shell.sh` | Grants missing runtime permissions + adds both packages to `deviceidle whitelist` |
+| `scripts/device/post_rescan.sh` | `/data/local/tmp/post_rescan.sh` & `~/gms/post_rescan.sh` | Cgroup-escaped framework rescan, unblock, permission grant, and `setenforce 1` |
+| `scripts/termux/*` | `~/gms/`, `~/.shortcuts/`, `~/.termux/boot/` | On-device recovery (`Termux:Widget`) and `Termux:Boot` auto-restore |
+
+## 4. Verification Matrix
+
+Run all checks after recovery:
+
+1. **System mount & package versions**:
+   - `pm list packages -s | grep -E 'com\.google\.android\.(gms|gsf)|com\.android\.vending'` returns all packages.
+   - `dumpsys package com.android.vending` shows `INSTALL_PACKAGES: granted=true`, `MANAGE_USERS: granted=true`, `FOREGROUND_SERVICE_SYSTEM_EXEMPTED: granted=true`, and a Google signature (`e3ca78d8` or `98deb0ca`, not debug).
+2. **Power whitelist**:
+   - `dumpsys deviceidle whitelist | grep -E 'vending|gms'` lists both packages (`user,com.android.vending,...` and `user,com.google.android.gms,...`).
+3. **HAware unblock**:
+   - As `u:r:shell:s0` + `suid 1000 1000`, `HonorNetworkControl inspect <gms_uid>` prints `restricted=false` and `probe <gms_uid>` prints non-zero `ActiveNetworkForUid`.
+4. **Hardening state**:
+   - `getenforce` == `Enforcing`
+   - External access to `:34567` blocked (`iptables -S INPUT | grep 34567` or local check).
+5. **Auth & Checkin health**:
+   - Without PII exposure: `gservices.db` `main` table contains a non-empty `android_id` row.
+   - Launching Play Store reaches `AssetBrowserActivity` and installs an app cleanly without `UnregisteredOnApiConsole`, `BadAuthentication`, or `HAware Block`.

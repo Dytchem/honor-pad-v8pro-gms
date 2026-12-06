@@ -1,0 +1,111 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# One-tap native GMS restore + HAware unblock for HONOR Pad V8 Pro (ROD-W09).
+# Usage: bash ~/gms/root-on.sh [--keep-permissive] [--boot]
+set -u
+RISH="$HOME/rish"
+GMSDIR="$HOME/gms"
+EXP=/data/local/tmp/gl_sdy
+PORT=34567
+KEEP_PERMISSIVE=0
+BOOT_MODE=0
+for arg in "$@"; do
+  case "$arg" in
+    --keep-permissive) KEEP_PERMISSIVE=1 ;;
+    --boot) BOOT_MODE=1 ;;
+  esac
+done
+
+MSG(){ printf "\033[1;32m[*]\033[0m %s\n" "$*"; }
+WARN(){ printf "\033[1;33m[!]\033[0m %s\n" "$*"; }
+ERR(){ printf "\033[1;31m[!]\033[0m %s\n" "$*"; }
+rsend(){ printf "%s\nexit\n" "$1" | nc -w 5 127.0.0.1 $PORT 2>/dev/null; }
+rhas(){ nc -z -w 2 127.0.0.1 $PORT 2>/dev/null; }
+shizuku_ok(){ "$RISH" </dev/null -c "id" 2>/dev/null | grep -F "uid=2000" >/dev/null; }
+
+MSG "检查 Shizuku 状态..."
+SHIZUKU_READY=0
+if shizuku_ok; then
+  SHIZUKU_READY=1
+else
+  if [ $BOOT_MODE -eq 0 ]; then
+    WARN "Shizuku 尚未启动，正在打开 Shizuku（请点击【启动】/无线调试，脚本会自动继续）..."
+    /system/bin/am start -n moe.shizuku.privileged.api/moe.shizuku.manager.MainActivity </dev/null >/dev/null 2>&1 || true
+  fi
+  for i in $(seq 1 60); do
+    if shizuku_ok; then SHIZUKU_READY=1; break; fi
+    sleep 2
+  done
+fi
+
+if [ $SHIZUKU_READY -ne 1 ]; then
+  ERR "Shizuku 未就绪，请先在 Shizuku 中点击【启动】后重试。"
+  exit 1
+fi
+MSG "Shizuku 已就绪"
+
+# 同步设备端脚本与辅助程序
+for f in unblock_gms.sh grant_perms_shell.sh post_rescan.sh; do
+  if [ -f "$GMSDIR/$f" ]; then
+    "$RISH" -c "cat > /data/local/tmp/$f && chmod 755 /data/local/tmp/$f" < "$GMSDIR/$f"
+  fi
+done
+for b in gl_sdy suid network-control.dex; do
+  if [ -f "$GMSDIR/$b" ] && ! "$RISH" </dev/null -c "test -s /data/local/tmp/$b" 2>/dev/null; then
+    "$RISH" -c "cat > /data/local/tmp/$b && chmod 755 /data/local/tmp/$b" < "$GMSDIR/$b"
+  fi
+done
+"$RISH" </dev/null -c "test -x $EXP && test -f /data/local/tmp/gms_sys/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk" 2>/dev/null || {
+  ERR "缺少必要文件（gl_sdy 或 /data/local/tmp/gms_sys），请参考 docs/REPRODUCE.md 完成初次部署"
+  exit 1
+}
+
+# 若 GMS 已处于系统挂载态，跳过 GhostLock 以避免重复触发 panic 风险
+if "$RISH" </dev/null -c "pm list packages -s | grep -q com.google.android.gms" 2>/dev/null; then
+  MSG "GMS 已挂载在系统中，跳过提权，补全权限与省电白名单..."
+  "$RISH" </dev/null -c "sh /data/local/tmp/grant_perms_shell.sh"
+  if [ $KEEP_PERMISSIVE -eq 0 ] && rhas; then
+    bash "$GMSDIR/root-off.sh"
+  fi
+  MSG "✅ Google Play 服务已就绪！"
+  exit 0
+fi
+
+MSG "启动 GhostLock 临时 root (约 20~60 秒)..."
+if rhas; then
+  MSG "临时 root 会话已在运行，跳过提权"
+else
+  nohup "$RISH" -c "cd /data/local/tmp; export KSU_RUNDIR=/data/local/tmp/glrun_sdy; export SLIDE_MCAST_SHIFT=15; export SLIDE_MCAST_OPT=44; exec $EXP </dev/null >/data/local/tmp/gl.log 2>&1" </dev/null >/dev/null 2>&1 &
+  ok=0
+  for i in $(seq 1 60); do
+    if rhas; then ok=1; break; fi
+    sleep 2
+  done
+  if [ $ok -eq 0 ]; then
+    ERR "提权超时，请检查 /data/local/tmp/gl.log"
+    exit 2
+  fi
+  MSG "临时 root 已就绪"
+fi
+
+MSG "挂载 GMS systemless 目录..."
+rsend "mount --bind /data/local/tmp/gms_sys/priv-app /system/priv-app 2>/dev/null || true; mount --bind /data/local/tmp/gms_sys/permissions /system/etc/permissions 2>/dev/null || true; echo MOUNT_OK" | grep -q "MOUNT_OK" && MSG "挂载完成" || WARN "挂载回显异常，继续重扫"
+
+MSG "启动后台单次重扫与 HAware 网络放行（期间桌面会黑屏重启约 1 分钟，属正常现象）..."
+rsend "rm -f /data/local/tmp/post_rescan.log; setsid /system/bin/sh /data/local/tmp/post_rescan.sh $KEEP_PERMISSIVE </dev/null >/data/local/tmp/post_rescan.log 2>&1 &" >/dev/null
+
+sleep 45
+done_ok=0
+for i in $(seq 1 45); do
+  if "$RISH" </dev/null -c "grep -q POST_RESCAN_DONE /data/local/tmp/post_rescan.log 2>/dev/null" 2>/dev/null; then
+    done_ok=1
+    break
+  fi
+  sleep 3
+done
+
+if [ $done_ok -eq 1 ]; then
+  MSG "✅ 恢复完成：GMS 已挂载、网络已放行、权限与白名单已授予！"
+  "$RISH" </dev/null -c "grep -E \"GMS_SYS_READY|After restricted|SHELL_GRANT_DONE|SELINUX=|PORT_34567\" /data/local/tmp/post_rescan.log 2>/dev/null" || true
+else
+  WARN "后台仍在收尾中；如 30 秒后 Play 商店仍离线，请查看 /data/local/tmp/post_rescan.log"
+fi

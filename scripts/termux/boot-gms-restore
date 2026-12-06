@@ -1,0 +1,2 @@
+#!/data/data/com.termux/files/usr/bin/bash
+nohup bash "$HOME/gms/auto_restore.sh" >/dev/null 2>&1 &

@@ -1,0 +1,62 @@
+# Technical Notes (`ROD-W09` / MagicOS 8 / Android 14)
+
+This document summarizes the verified kernel, framework, and vendor-policy behaviors observed on **HONOR Pad V8 Pro (`ROD-W09`)** running MagicOS `8.0.0.188` (Android 14 SDK 34).
+
+---
+
+## 1. Bootloader Lock & Systemless Bind-Mount Constraints
+
+- `ROD-W09` has a locked bootloader, meaning `/system` and `/vendor` cannot be flashed permanently.
+- Using [`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) (`CVE-2026-43499`, `SLIDE_MCAST_SHIFT=15`, `SLIDE_MCAST_OPT=44`), `gl_sdy` achieves `uid=0(root)` in `u:r:kernel:s0` and exposes a TCP shell on port `34567`.
+- Copying `/system/priv-app` and `/system/etc/permissions` into `/data/local/tmp/gms_sys/`, adding Google APKs + `privapp-permissions-google.xml`, and bind-mounting over `/system/priv-app` and `/system/etc/permissions` lets `PackageManagerService` register GMS/Play/GSF as genuine privileged system apps upon `pkill -9 system_server`.
+- Because `PrebuiltGmsCore` `26.44.32` does not require `EXTRACT_NATIVE_LIBS` (`arm64-v8a` `.so` libraries are stored uncompressed inside the APK), placing it directly at `/data/local/tmp/gms_sys/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk` ensures GMS always boots at `26.44.32` after rescan without relying on `/data/app` updates that could be pruned at early boot.
+
+---
+
+## 2. MagicOS 8 HAware Single-UID Network Restriction
+
+Disassembly of `services-magic.jar` (`HwNetworkPolicyManagerService` & `HwNetworkManagementService`) confirmed that MagicOS 8 on `ROD-W09` uses the exact HAware Binder mechanism documented in [`smr518/honor-v8-gms`](https://github.com/smr518/honor-v8-gms):
+
+- **Symptom**: `ConnectivityService: HAware Block uid: <gms_uid>` in `logcat`, causing GMS Checkin and Auth to silently fail while Play Store shows `ErrorActivity` ("You're offline"). `persist.sys.iaware_google_conn` (`AwareIntelligentRecg.mGoogleConnStat`) is merely telemetry and does **not** control the block.
+- **Read state (`netpolicy` code `1003` / `0x3eb`)**: `isRestrictedByHaware(int uid, int type)` returns `boolean`.
+- **Policy layer (`netpolicy` code `1002` / `0x3ea`)**: `setHawareRule(int cmd, int[] uids, int[] values)` requires `callerUid == 1000` (`system`). Pass `cmd = 1` (`SET_UID_BLACKLIST_RULE`), `values = {1}` (allow).
+- **Packet layer (`network_management` code `1111` / `0x457`)**: `pgNetFilterSetRule` with interface token `"android.os.INetworkManagementService"` requires `callerUid == 0` (`root`). Pass `cmd = 1`, `values = {1}` (allow).
+
+### Why `u:r:shell:s0` Is Required for `servicemanager`
+
+On `ROD-W09`, `servicemanager` rejects binder queries from `u:r:kernel:s0` (the context inherited from GhostLock) and `u:r:su:s0`. Switching the current thread's SELinux context:
+
+```sh
+echo u:r:shell:s0 > /proc/self/attr/current
+```
+
+allows `app_process` + `network-control.dex` to resolve `netpolicy` and `network_management`, and pairing it with the static `suid 1000 1000` wrapper satisfies `HwNetworkPolicyManagerService`'s `Binder.getCallingUid() == 1000` check.
+
+---
+
+## 3. Signature Integrity & OAuth Failure (`UnregisteredOnApiConsole`)
+
+- Community patched Play Store builds signed with a debug certificate (`520f898a`) fail when GMS requests Play OAuth tokens (`UnregisteredOnApiConsole` -> repeated `v3/signin/confirmidentifier` loops).
+- Replacing `Phonesky.apk` with an unmodified Google-signed build (`e3ca78d8`) eliminates `UnregisteredOnApiConsole` completely (and Play Store subsequently self-updates cleanly over Google networks to `54.7.11` signed with Google's rotated key `98deb0ca`).
+- If an account was created during a broken-signature attempt, `accounts_ce.db` ends up without a valid long-lived credential (`Long live credential not available` / `BadAuthentication`). Remove the account from Android Settings, run `pm clear` on `com.android.vending`, `com.google.android.gsf`, and `com.google.android.gms`, verify `gservices.db` obtains a fresh `android_id`, and sign in cleanly once.
+
+---
+
+## 4. Android 14 Foreground Service Exemption (`deviceidle`)
+
+Official `com.android.vending` (`targetSdk >= 34`) invokes `ForegroundCoordinatorService` with `foregroundServiceType="systemExempted"`. On Android 14, this throws a `SecurityException` unless the app holds `SCHEDULE_EXACT_ALARM` or is on the system power-saving allowlist:
+
+```sh
+dumpsys deviceidle whitelist +com.android.vending
+dumpsys deviceidle whitelist +com.google.android.gms
+```
+
+This allowlist persists across reboots in `/data/system/deviceidle.xml`.
+
+---
+
+## 5. Single-Run Recovery Reliability & Panic Avoidance
+
+- **Surviving `pkill -9 system_server`**: Processes spawned under GhostLock/Shizuku inherit `uid_0/pid_*` cgroups, which can be terminated when `system_server` is killed and restarted. Writing `$$` to `/sys/fs/cgroup/cgroup.procs` and available `/dev/*/cgroup.procs` controllers under `setsid` moves `post_rescan.sh` into PID 1's root cgroup (`0::/`), allowing framework restart, `unblock_gms.sh`, permission grants, and hardening to finish in **one** GhostLock invocation.
+- **Do not `kill -9 gl_sdy`**: `gl_sdy` exploits a kernel `rtmutex` UAF (`CVE-2026-43499`) and keeps process resources open after hijacking credentials. Force-killing `gl_sdy` tears down those file descriptors and can trigger `CONFIG_PANIC_ON_OOPS=y` kernel panic reboots. Harden instead by restoring `setenforce 1` and dropping non-loopback ingress on TCP `:34567`.
+- **Logging property**: MagicOS ships with `persist.log.tag=S`, muting most `logcat` tags. If temporarily set to `D` for diagnostics, restore `setprop persist.log.tag S` afterward.

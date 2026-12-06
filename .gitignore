@@ -1,0 +1,8 @@
+dist/
+*.apk
+*.zip
+*.tar.gz
+*.log
+*.bak
+*.tmp
+.DS_Store
