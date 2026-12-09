@@ -1,5 +1,6 @@
 #!/system/bin/sh
-# Unblock Honor HAware / pgNetFilter single-UID network restriction for GMS & Play Store.
+# Unblock Honor HAware / pgNetFilter single-UID network restriction for GMS & Play Store,
+# verify restriction removal, ensure valid GSF android_id via Checkin/backup, and record state.
 # Requires uid=0 root shell; switches SELinux domain to u:r:shell:s0 so servicemanager allows binder lookup.
 
 echo u:r:shell:s0 > /proc/self/attr/current 2>/dev/null || true
@@ -23,28 +24,111 @@ for _proc in $(pidof zygote64 2>/dev/null) $(pidof system_server 2>/dev/null) 1;
   [ -n "$_bcp" ] && [ -n "$_dbcp" ] && break
 done
 
-export BOOTCLASSPATH="${_bcp:-/apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/core-libart.jar:/apex/com.android.art/javalib/okhttp.jar:/apex/com.android.art/javalib/bouncycastle.jar:/apex/com.android.art/javalib/apache-xml.jar:/system/framework/framework.jar:/system/framework/framework-graphics.jar:/system/framework/ext.jar:/system/framework/telephony-common.jar:/system/framework/voip-common.jar:/system/framework/ims-common.jar:/system/framework/framework-magic.jar:/system/framework/hnTelephony-common.jar:/system/framework/hnIms-common.jar:/system/framework/emui-addon.jar:/system/framework/com.hihonor.nfc.jar:/system/framework/org.ifaa.android.manager.jar:/system/framework/hwperf.jar:/system/framework/hncustmagic.jar:/system/framework/hncustframework.jar:/system/framework/servicehost.jar:/system/framework/hwcustIms-common.jar:/system/framework/hwcustTelephony-common.jar:/system/framework/hwIAwareAL.jar:/apex/com.android.i18n/javalib/core-icu4j.jar:/apex/com.android.adservices/javalib/framework-adservices.jar:/apex/com.android.adservices/javalib/framework-sdksandbox.jar:/apex/com.android.appsearch/javalib/framework-appsearch.jar:/apex/com.android.btservices/javalib/framework-bluetooth.jar:/apex/com.android.configinfrastructure/javalib/framework-configinfrastructure.jar:/apex/com.android.conscrypt/javalib/conscrypt.jar:/apex/com.android.devicelock/javalib/framework-devicelock.jar:/apex/com.android.healthfitness/javalib/framework-healthfitness.jar:/apex/com.android.ipsec/javalib/android.net.ipsec.ike.jar:/apex/com.android.media/javalib/updatable-media.jar:/apex/com.android.mediaprovider/javalib/framework-mediaprovider.jar:/apex/com.android.mediaprovider/javalib/framework-pdf.jar:/apex/com.android.ondevicepersonalization/javalib/framework-ondevicepersonalization.jar:/apex/com.android.os.statsd/javalib/framework-statsd.jar:/apex/com.android.permission/javalib/framework-permission.jar:/apex/com.android.permission/javalib/framework-permission-s.jar:/apex/com.android.scheduling/javalib/framework-scheduling.jar:/apex/com.android.sdkext/javalib/framework-sdkextensions.jar:/apex/com.android.tethering/javalib/framework-connectivity.jar:/apex/com.android.tethering/javalib/framework-connectivity-t.jar:/apex/com.android.tethering/javalib/framework-tethering.jar:/apex/com.android.uwb/javalib/framework-uwb.jar:/apex/com.android.virt/javalib/framework-virtualization.jar:/apex/com.android.wifi/javalib/framework-wifi.jar:/apex/com.hihonor.hnextservices/javalib/framework-hnextservices.jar}"
+export BOOTCLASSPATH="${_bcp:-/apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/core-libart.jar:/apex/com.android.art/javalib/okhttp.jar:/apex/com.android.art/javalib/bouncycastle.jar:/apex/com.android.art/javalib/apache-xml.jar:/system/framework/framework.jar:/system/framework/framework-graphics.jar:/system/framework/ext.jar:/system/framework/telephony-common.jar:/system/framework/voip-common.jar:/system/framework/ims-common.jar:/system/framework/framework-magic.jar:/system/framework/hnTelephony-common.jar:/system/framework/hnIms-common.jar:/system/framework/emui-addon.jar:/system/framework/com.hihonor.nfc.jar:/system/framework/org.ifaa.android.manager.jar:/system/framework/hwperf.jar:/system/framework/hncustmagic.jar:/system/framework/hncustframework.jar:/system/framework/servicehost.jar:/system/framework/hwcustIms-common.jar:/system/framework/hwcustTelephony-common.jar:/system/framework/hwIAwareAL.jar:/apex/com.android.i18n/javalib/core-icu4j.jar:/apex/com.android.adservices/javalib/framework-adservices.jar:/apex/com.android.adservices/javalib/framework-sdksandbox.jar:/apex/com.android.appsearch/javalib/framework-appsearch.jar:/apex/com.android.btservices/javalib/framework-bluetooth.jar:/apex/com.android.configinfrastructure/javalib/framework-configinfrastructure.jar:/apex/com.android.conscrypt/javalib/conscrypt.jar:/apex/com.android.devicelock/javalib/framework-devicelock.jar:/apex/com.android.healthfitness/javalib/framework-healthfitness.jar:/apex/com.android.ipsec/javalib/android.net.ipsec.ike.jar:/apex/com.android.media/javalib/updatable-media.jar:/apex/com.android.mediaprovider/javalib/framework-mediaprovider.jar:/apex/com.android.mediaprovider/javalib/framework-pdf.jar:/apex/com.android.ondevicepersonalization/javalib/framework-ondevicepersonalization.jar:/apex/com.android.os.statsd/javalib/framework-statsd.jar:/apex/com.android.permission/javalib/framework-permission.jar:/apex/com.android.permission/javalib/framework-permission-s.jar:/apex/com.android.scheduling/javalib/framework-scheduling.jar:/apex/com.android.sdkext/javalib/framework-sdkextensions.jar:/apex/com.android.tethering/javalib/framework-connectivity.jar:/apex/com.android.tethering/javalib/framework-connectivity-t.jar:/apex/com.android.tethering/javalib/framework-tethering.jar:/apex/com.android.uwb/javalib/framework-uwb.jar:/apex/com.android.virt/javalib/framework-virtualization.jar:/apex/com.android.wifi/javalib/framework-wifi.jar:/com.hihonor.hnextservices/javalib/framework-hnextservices.jar}"
 export DEX2OATBOOTCLASSPATH="${_dbcp:-/apex/com.android.art/javalib/core-oj.jar:/apex/com.android.art/javalib/core-libart.jar:/apex/com.android.art/javalib/okhttp.jar:/apex/com.android.art/javalib/bouncycastle.jar:/apex/com.android.art/javalib/apache-xml.jar:/system/framework/framework.jar:/system/framework/framework-graphics.jar:/system/framework/ext.jar:/system/framework/telephony-common.jar:/system/framework/voip-common.jar:/system/framework/ims-common.jar:/system/framework/framework-magic.jar:/system/framework/hnTelephony-common.jar:/system/framework/hnIms-common.jar:/system/framework/emui-addon.jar:/system/framework/com.hihonor.nfc.jar:/system/framework/org.ifaa.android.manager.jar:/system/framework/hwperf.jar:/system/framework/hncustmagic.jar:/system/framework/hncustframework.jar:/system/framework/servicehost.jar:/system/framework/hwcustIms-common.jar:/system/framework/hwcustTelephony-common.jar:/system/framework/hwIAwareAL.jar:/apex/com.android.i18n/javalib/core-icu4j.jar}"
 export CLASSPATH=/data/local/tmp/network-control.dex
 
 GMS_UID=$(awk '/^com\.google\.android\.gms / {print $2; exit}' /data/system/packages.list 2>/dev/null)
+GSF_UID=$(awk '/^com\.google\.android\.gsf / {print $2; exit}' /data/system/packages.list 2>/dev/null)
 PLAY_UID=$(awk '/^com\.android\.vending / {print $2; exit}' /data/system/packages.list 2>/dev/null)
 GMS_UID=${GMS_UID:-10223}
-PLAY_UID=${PLAY_UID:-10229}
+GSF_UID=${GSF_UID:-$GMS_UID}
+PLAY_UID=${PLAY_UID:-10299}
 
-echo "GMS_UID=$GMS_UID PLAY_UID=$PLAY_UID"
-echo "=== BEFORE ==="
-/data/local/tmp/suid 1000 1000 /system/bin/app_process /system/bin HonorNetworkControl inspect "$GMS_UID" 2>&1
-/data/local/tmp/suid 1000 1000 /system/bin/app_process /system/bin HonorNetworkControl inspect "$PLAY_UID" 2>&1
+UIDS="$GMS_UID $PLAY_UID"
+if [ "$GSF_UID" != "$GMS_UID" ] && [ "$GSF_UID" != "$PLAY_UID" ]; then
+  UIDS="$UIDS $GSF_UID"
+fi
 
+echo "GMS_UID=$GMS_UID GSF_UID=$GSF_UID PLAY_UID=$PLAY_UID"
 echo "=== ALLOW POLICY (UID 1000 -> netpolicy 1002) ==="
-/data/local/tmp/suid 1000 1000 /system/bin/app_process /system/bin HonorNetworkControl allow-policy "$GMS_UID" 2>&1
-/data/local/tmp/suid 1000 1000 /system/bin/app_process /system/bin HonorNetworkControl allow-policy "$PLAY_UID" 2>&1
+POLICY_OUT=$(/data/local/tmp/suid 1000 1000 /system/bin/app_process /system/bin HonorNetworkControl unblock-policy $UIDS 2>&1)
+POLICY_RC=$?
+echo "$POLICY_OUT"
 
 echo "=== ALLOW PACKETS (UID 0 -> network_management 1111) ==="
-/system/bin/app_process /system/bin HonorNetworkControl allow-packets "$GMS_UID" 2>&1
-/system/bin/app_process /system/bin HonorNetworkControl allow-packets "$PLAY_UID" 2>&1
+PACKETS_OUT=$(/system/bin/app_process /system/bin HonorNetworkControl unblock-packets $UIDS 2>&1)
+echo "$PACKETS_OUT"
 
-echo "=== AFTER ==="
-/data/local/tmp/suid 1000 1000 /system/bin/app_process /system/bin HonorNetworkControl inspect "$GMS_UID" 2>&1
-/data/local/tmp/suid 1000 1000 /system/bin/app_process /system/bin HonorNetworkControl inspect "$PLAY_UID" 2>&1
+GMS_RES=unknown
+PLAY_RES=unknown
+printf "%s\n" "$PACKETS_OUT" | grep -q "uid=$GMS_UID packets .*after=false" && GMS_RES=false
+printf "%s\n" "$PACKETS_OUT" | grep -q "uid=$GMS_UID packets .*after=true" && GMS_RES=true
+printf "%s\n" "$PACKETS_OUT" | grep -q "uid=$PLAY_UID packets .*after=false" && PLAY_RES=false
+printf "%s\n" "$PACKETS_OUT" | grep -q "uid=$PLAY_UID packets .*after=true" && PLAY_RES=true
+
+read_android_id() {
+  /system/bin/app_process /system/bin HonorNetworkControl check-android-id 2>/dev/null | sed -n 's/^android_id=//p' | head -n 1
+}
+
+BACKUP_DIR="/data/local/tmp/gms_sys/checkin_backup"
+GSERV_DB="/data/user/0/com.google.android.gsf/databases/gservices.db"
+TOKEN_FILE="/data/user/0/com.google.android.gms/files/checkin_id_token"
+NET_STATE="/data/local/tmp/gms_net.state"
+
+ANDROID_ID=$(printf "%s\n" "$PACKETS_OUT" | sed -n 's/^android_id=//p' | head -n 1)
+ANDROID_ID=${ANDROID_ID:-0}
+echo "CHECKIN_ANDROID_ID_BEFORE=$ANDROID_ID"
+
+NEED_VENDING_RESTART=0
+if [ "$ANDROID_ID" = "0" ] || [ -z "$ANDROID_ID" ]; then
+  NEED_VENDING_RESTART=1
+  if [ -s "$BACKUP_DIR/gservices.db" ] && [ -s "$BACKUP_DIR/checkin_id_token" ]; then
+    echo "=== RESTORE CHECKIN BACKUP ==="
+    /system/bin/am force-stop com.google.android.gms >/dev/null 2>&1 || true
+    /system/bin/am force-stop com.google.android.gsf >/dev/null 2>&1 || true
+    sleep 1
+    mkdir -p /data/user/0/com.google.android.gsf/databases /data/user/0/com.google.android.gms/files
+    rm -f "$GSERV_DB-journal" "$GSERV_DB-wal" "$GSERV_DB-shm"
+    cp -f "$BACKUP_DIR/gservices.db" "$GSERV_DB"
+    chown "$GSF_UID:$GSF_UID" "$GSERV_DB" 2>/dev/null || true
+    chmod 660 "$GSERV_DB" 2>/dev/null || true
+    chcon u:object_r:privapp_data_file:s0:c512,c768 "$GSERV_DB" 2>/dev/null || true
+    cp -f "$BACKUP_DIR/checkin_id_token" "$TOKEN_FILE"
+    chown "$GMS_UID:$GMS_UID" "$TOKEN_FILE" 2>/dev/null || true
+    chmod 660 "$TOKEN_FILE" 2>/dev/null || true
+    chcon u:object_r:privapp_data_file:s0:c512,c768 "$TOKEN_FILE" 2>/dev/null || true
+  fi
+
+  echo "=== TRIGGER CHECKIN (clear backoff + SECRET_CODE 2432546) ==="
+  rm -f /data/user/0/com.google.android.gms/shared_prefs/com.google.android.gms.checkin.internal.*backoff*.xml
+  /system/bin/am broadcast -a android.provider.Telephony.SECRET_CODE -d android_secret_code://2432546 -n com.google.android.gms/.checkin.CheckinServiceSecretCodeReceiver >/dev/null 2>&1 || true
+
+  for _i in $(seq 1 15); do
+    ANDROID_ID=$(read_android_id)
+    if [ -n "$ANDROID_ID" ] && [ "$ANDROID_ID" != "0" ]; then
+      break
+    fi
+    sleep 1
+  done
+  ANDROID_ID=${ANDROID_ID:-0}
+  echo "CHECKIN_ANDROID_ID_AFTER=$ANDROID_ID"
+fi
+
+if [ -n "$ANDROID_ID" ] && [ "$ANDROID_ID" != "0" ] && [ -s "$GSERV_DB" ]; then
+  mkdir -p "$BACKUP_DIR" 2>/dev/null || true
+  cp -f "$GSERV_DB" "$BACKUP_DIR/gservices.db.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/gservices.db.tmp" "$BACKUP_DIR/gservices.db" 2>/dev/null || true
+  if [ -s "$TOKEN_FILE" ]; then
+    cp -f "$TOKEN_FILE" "$BACKUP_DIR/checkin_id_token.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/checkin_id_token.tmp" "$BACKUP_DIR/checkin_id_token" 2>/dev/null || true
+  fi
+fi
+
+if [ "$NEED_VENDING_RESTART" -eq 1 ] && [ "$ANDROID_ID" != "0" ] && [ -n "$ANDROID_ID" ]; then
+  /system/bin/am force-stop com.android.vending >/dev/null 2>&1 || true
+fi
+
+{
+  printf "GMS_RESTRICTED=%s\n" "$GMS_RES"
+  printf "PLAY_RESTRICTED=%s\n" "$PLAY_RES"
+  printf "ANDROID_ID=%s\n" "$ANDROID_ID"
+  printf "UPDATED=%s\n" "$(date +%s 2>/dev/null || echo 0)"
+} > "$NET_STATE" 2>/dev/null || true
+chmod 644 "$NET_STATE" 2>/dev/null || true
+
+if [ "$POLICY_RC" -eq 0 ] && [ "$GMS_RES" = "false" ] && [ "$PLAY_RES" = "false" ] && [ -n "$ANDROID_ID" ] && [ "$ANDROID_ID" != "0" ]; then
+  echo "UNBLOCK_VERIFIED_OK android_id=$ANDROID_ID"
+  exit 0
+fi
+
+echo "UNBLOCK_VERIFY_FAILED policy_rc=$POLICY_RC gms_restricted=$GMS_RES play_restricted=$PLAY_RES android_id=$ANDROID_ID"
+exit 1

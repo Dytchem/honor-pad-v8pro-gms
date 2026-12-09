@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # Single-run framework rescan + offline Play Store restore + HAware unblock + permission grant + hardening.
-# Executed as uid=0; moves itself into PID 1 root cgroups to survive `pkill -9 system_server`.
-# Optional arg $1: callback Activity component to auto-relaunch when finished (e.g. com.dytchem.rodgms/.MainActivity).
+# Executed as uid=0; moves itself and gl_sdy into PID 1 root cgroups to survive `pkill -9 system_server`.
+# Optional arg $1: callback Activity component to auto-relaunch during/after rescan (e.g. com.dytchem.rodgms/.MainActivity).
 #
 # CRITICAL SAFETY RULES:
 # 1) Do NOT `kill -9 gl_sdy` (tearing down CVE-2026-43499 UAF sockets/fds can trigger kernel panic).
@@ -11,10 +11,31 @@
 
 export PATH=/system/bin:/system/xbin:/product/bin:/vendor/bin
 
-echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true
-for d in /dev/blkio /dev/cpuctl /dev/cpuset /dev/memcg /dev/freezer /dev/iolimit /dev/workingset; do
-  [ -w "$d/cgroup.procs" ] && echo $$ > "$d/cgroup.procs" 2>/dev/null || true
+move_to_root_cgroup() {
+  local pid="$1"
+  [ -n "$pid" ] || return 0
+  echo "$pid" > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true
+  for d in /dev/blkio /dev/cpuctl /dev/cpuset /dev/memcg /dev/freezer /dev/iolimit /dev/workingset; do
+    [ -w "$d/cgroup.procs" ] && echo "$pid" > "$d/cgroup.procs" 2>/dev/null || true
+  done
+}
+
+harden_port_34567() {
+  if command -v iptables >/dev/null 2>&1; then
+    iptables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null \
+      || iptables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null || true
+    ip6tables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null \
+      || ip6tables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null || true
+    return 0
+  fi
+  return 1
+}
+
+move_to_root_cgroup "$$"
+for glp in $(pidof gl_sdy 2>/dev/null); do
+  move_to_root_cgroup "$glp"
 done
+harden_port_34567 >/dev/null 2>&1 || true
 
 CALLBACK_ACT="${1:-com.dytchem.rodgms/.MainActivity}"
 LOG=/data/local/tmp/post_rescan.log
@@ -35,18 +56,30 @@ chmod 644 "$LOG" 2>/dev/null || true
 set_state "RESCANNING"
 
 pkill -9 system_server
-sleep 40
+sleep 12
 
-for i in $(seq 1 40); do
+for i in $(seq 1 60); do
   if as_shell /system/bin/pm list packages -s 2>/dev/null | grep -q '^package:com\.google\.android\.gms$'; then
     echo "GMS_SYS_READY at $i" >> "$LOG"
     break
   fi
-  sleep 2
+  sleep 1
 done
 
-# Allow MagicOS netpolicy / network_management / packageinstaller / deviceidle services to settle
-sleep 12
+# Wait until MagicOS netpolicy & ActivityManager services are actually responsive (instead of blind long sleep)
+for i in $(seq 1 20); do
+  if as_shell /system/bin/service call netpolicy 1003 i32 10223 i32 0 2>/dev/null | grep -q 'Result: Parcel('; then
+    echo "NETPOLICY_READY at $i" >> "$LOG"
+    break
+  fi
+  sleep 1
+done
+sleep 2
+
+# Bring ROD GMS Helper back immediately so user sees live smooth progress instead of waiting on launcher
+if [ -n "$CALLBACK_ACT" ] && [ "$CALLBACK_ACT" != "none" ]; then
+  as_shell /system/bin/am start -n "$CALLBACK_ACT" --ez from_rescan true >/dev/null 2>&1 || true
+fi
 
 # Offline restore of cached updated Play Store split APKs (avoids slow online self-update after reboot)
 VUPD="/data/local/tmp/gms_sys/vending_update"
@@ -90,26 +123,30 @@ if [ -f "$VUPD/base.apk" ]; then
 fi
 
 set_state "UNBLOCKING"
-/system/bin/sh /data/local/tmp/unblock_gms.sh >> "$LOG" 2>&1 || true
+UNBLOCK_OK=0
+if /system/bin/sh /data/local/tmp/unblock_gms.sh >> "$LOG" 2>&1; then
+  UNBLOCK_OK=1
+fi
 
 set_state "PERMS"
 as_shell /system/bin/sh /data/local/tmp/grant_perms_shell.sh >> "$LOG" 2>&1 || true
 
-# Restrict GhostLock TCP :34567 to loopback without killing gl_sdy or toggling setenforce 1
-if command -v iptables >/dev/null 2>&1; then
-  iptables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null \
-    || iptables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null || true
-  ip6tables -C INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null \
-    || ip6tables -I INPUT ! -i lo -p tcp --dport 34567 -j DROP 2>/dev/null || true
-  echo "PORT_34567_LOOPBACK_ONLY" >> "$LOG"
-fi
+harden_port_34567 && echo "PORT_34567_LOOPBACK_ONLY" >> "$LOG"
 
 echo "SELINUX=$(getenforce 2>/dev/null)" >> "$LOG"
 echo "=== POST_RESCAN_DONE $(date) ===" >> "$LOG"
-set_state "DONE"
+if [ "$UNBLOCK_OK" -eq 1 ]; then
+  set_state "DONE"
+else
+  set_state "FAILED"
+fi
 rmdir "$LOCK" 2>/dev/null || rm -rf "$LOCK" 2>/dev/null || true
 
-as_shell /system/bin/cmd notification post -S bigtext -t "Google 服务已恢复" "rod_gms_done" "GMS 挂载、Play 商店及网络放行已完成，可直接打开使用。" >/dev/null 2>&1 || true
+if [ "$UNBLOCK_OK" -eq 1 ]; then
+  as_shell /system/bin/cmd notification post -S bigtext -t "Google 服务已恢复" "rod_gms_done" "GMS 挂载、Play 商店及网络放行已完成，可直接打开使用。" >/dev/null 2>&1 || true
+else
+  as_shell /system/bin/cmd notification post -S bigtext -t "Google 恢复需复查" "rod_gms_done" "框架已挂载，但网络放行或 Checkin 未完全通过，请打开 ROD GMS 助手查看日志。" >/dev/null 2>&1 || true
+fi
 if [ -n "$CALLBACK_ACT" ] && [ "$CALLBACK_ACT" != "none" ]; then
   as_shell /system/bin/am start -n "$CALLBACK_ACT" --ez from_rescan true >/dev/null 2>&1 || true
 fi

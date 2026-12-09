@@ -30,6 +30,21 @@ if [ -n "$SMALI_JAR" ] && [ -f "$SMALI_JAR" ]; then
     "$ROOT_DIR/tools/HonorNetworkControl.smali" -o "$OUT_DIR/network-control.dex"
   echo "[+] Built $OUT_DIR/network-control.dex"
 else
-  echo "[!] smali.jar not found; set SMALI_JAR=/path/to/smali.jar to build network-control.dex" >&2
-  exit 1
+  SDK_DIR="${ANDROID_HOME:-/opt/android-sdk}"
+  BUILD_TOOLS="${ANDROID_BUILD_TOOLS:-$SDK_DIR/build-tools/34.0.0}"
+  PLATFORM_JAR="$SDK_DIR/platforms/android-34/android.jar"
+  if [ -x "$BUILD_TOOLS/d8" ] && [ -f "$PLATFORM_JAR" ]; then
+    echo "[*] Compiling HonorNetworkControl.java via javac + d8..."
+    TMP_DEX_DIR="$(mktemp -d)"
+    trap 'rm -rf "$TMP_DEX_DIR"' EXIT
+    javac --release 17 -encoding UTF-8 -classpath "$PLATFORM_JAR" -d "$TMP_DEX_DIR" \
+      "$ROOT_DIR/tools/HonorNetworkControl.java"
+    "$BUILD_TOOLS/d8" --min-api 28 --lib "$PLATFORM_JAR" --output "$TMP_DEX_DIR" \
+      "$TMP_DEX_DIR/HonorNetworkControl.class"
+    cp -f "$TMP_DEX_DIR/classes.dex" "$OUT_DIR/network-control.dex"
+    echo "[+] Built $OUT_DIR/network-control.dex"
+  else
+    echo "[!] Neither smali.jar nor Android SDK d8/android.jar found to build network-control.dex" >&2
+    exit 1
+  fi
 fi

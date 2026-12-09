@@ -42,7 +42,7 @@
 | --- | --- | --- | --- |
 | **Shizuku** | 通过系统「无线调试」提供持久的 `uid=2000 (shell)` 执行通道 | [`RikkaApps/Shizuku`](https://github.com/RikkaApps/Shizuku) | **必需** |
 | **GhostLock (`gl_sdy`)** | 利用 `CVE-2026-43499` 获取临时 `uid=0 (root)`（监听 `127.0.0.1:34567`） | [`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) | **必需** |
-| **ROD GMS 助手 (`RODGmsHelper.apk`)** | 本仓库提供的独立管理 App（内置 `suid`、`network-control.dex` 与脚本）：通过 Shizuku 原生 Binder 通信，统筹防重复锁、一键提权挂载、Play 分包离线缓存、网络放行与重扫后自动弹回 | 本仓库 [`app/`](app/) 或 [Releases](https://github.com/Dytchem/honor-pad-v8pro-gms/releases) | **推荐** |
+| **ROD GMS 助手 (`RODGmsHelper.apk`)** | 本仓库提供的独立管理 App（内置 `suid`、`network-control.dex` 与全部恢复脚本）：冷启动经 Shizuku 原生 Binder 通信，提权 `:34567` 就绪后可**直接走本地 Root 通道，不再依赖 Shizuku 或 Termux**；支持防重复锁、一键提权挂载、Play 分包与 GSF ID 离线备份恢复、HAware 放行与 Checkin 自检 | 本仓库 [`app/`](app/) 或 [Releases](https://github.com/Dytchem/honor-pad-v8pro-gms/releases) | **推荐** |
 | **Termux** + **Termux:Widget** | 可选命令行/桌面小组件替代方案（配合 Shizuku 导出的 `rish`） | [`termux/termux-app`](https://github.com/termux/termux-app) / [`termux/termux-widget`](https://github.com/termux/termux-widget) | 可选（与 App 二选一，勿同时开自启抢跑） |
 
 ### 2. Google 原生组件（需自行准备官方原版）
@@ -60,7 +60,7 @@
 > 如果直接下载 [Releases](https://github.com/Dytchem/honor-pad-v8pro-gms/releases) 里的预编译产物，可跳过此项。
 
 - **交叉编译器**：`aarch64-linux-gnu-gcc`（静态编译 `tools/suid.c`）
-- **Java & Dex 工具**：OpenJDK 17+、[`smali.jar`](https://github.com/google/smali)（汇编 `tools/HonorNetworkControl.smali`）
+- **Java & Dex 工具**：OpenJDK 17+（`tools/build.sh` 支持优先使用 `smali.jar`，缺失时自动回退至 `javac` + Android SDK `d8` 编译 `HonorNetworkControl.java`）
 - **Android SDK 34**：`platforms;android-34`、`build-tools;34.0.0`（`aapt2` / `aidl` / `d8` / `zipalign` / `apksigner`）、`adb`
 - **Gradle 无依赖构建**：`app/build.sh` 会自动从 Maven Central 拉取 `dev.rikka.shizuku:{aidl,shared,api,provider}:13.1.5` 并编译签名 `RODGmsHelper.apk`
 
@@ -159,7 +159,7 @@
    ./app/build.sh
    # 生成产物：dist/suid、dist/network-control.dex、dist/RODGmsHelper.apk
    ```
-2. 从 [`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) 获取或编译 `exploit_static`（`PROJECT=mtk-SDY-AN00_8.0.0.220`），推送至平板 `/data/local/tmp/gl_sdy` 并 `chmod 755`。
+2. 从 [`zoufish/GhostLock-ROD-W09`](https://github.com/zoufish/GhostLock-ROD-W09) 获取或编译 `exploit_static`（`PROJECT=mtk-SDY-AN00_8.0.0.220`），推送至平板 `/data/local/tmp/gl_sdy`（或放到 `/sdcard/Download/gl_sdy`，App 会自动识别并部署）并 `chmod 755`。
 3. 按照 [完整复现指南 (`docs/REPRODUCE.md`)](docs/REPRODUCE.md) 准备好 `/data/local/tmp/gms_sys/`，安装 `RODGmsHelper.apk` 并完成首次账号登录。
 
 ### 以后每次重启平板后的操作（1 分钟搞定）

@@ -1,3 +1,5 @@
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.Process;
@@ -11,8 +13,6 @@ import android.os.Process;
  *   - netpolicy (1004): getActiveNetworkForUid(int uid)
  *   - netpolicy (1002): setHawareRule(1, int[]{uid}, int[]{1=allow|2=deny}) [requires uid=1000]
  *   - network_management (1111): pgNetFilterSetRule(1, int[]{uid}, int[]{1=allow|2=deny}) [requires uid=0]
- *
- * See HonorNetworkControl.smali for direct assembly with smali.jar (no full Android SDK required).
  */
 public class HonorNetworkControl {
     private static IBinder service(String name) throws Exception {
@@ -79,20 +79,86 @@ public class HonorNetworkControl {
         }
     }
 
+    private static String checkAndroidId() {
+        String dbPath = "/data/user/0/com.google.android.gsf/databases/gservices.db";
+        try (SQLiteDatabase db = SQLiteDatabase.openDatabase(
+                dbPath, null, SQLiteDatabase.OPEN_READONLY);
+             Cursor c = db.rawQuery(
+                     "SELECT value FROM main WHERE name='android_id' LIMIT 1", null)) {
+            if (c.moveToFirst()) {
+                String v = c.getString(0);
+                if (v != null && !v.isEmpty() && !"0".equals(v)) {
+                    return v;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "0";
+    }
+
+    private static int parseUidArg(String s) {
+        int uid = Integer.parseInt(s);
+        if (uid < 10000) {
+            throw new IllegalArgumentException("Expected app uid >= 10000, got " + uid);
+        }
+        return uid;
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length == 1 && "check-android-id".equals(args[0])) {
+            System.out.println("android_id=" + checkAndroidId());
+            return;
+        }
         int myUid = Process.myUid();
         if (myUid != 0 && myUid != 1000) {
             throw new SecurityException("Must run as uid 0 or 1000, got " + myUid);
         }
-        if (args.length != 2) {
+        if (args.length < 2) {
             throw new IllegalArgumentException(
-                    "Usage: inspect|probe|allow-policy|allow-packets|deny-policy|deny-packets <uid>");
+                    "Usage: inspect|probe|allow-policy|allow-packets|deny-policy|deny-packets <uid> | unblock-policy|unblock-packets <uid...> | check-android-id");
         }
         String action = args[0];
-        int uid = Integer.parseInt(args[1]);
-        if (uid < 10000) {
-            throw new IllegalArgumentException("Expected app uid >= 10000, got " + uid);
+
+        if ("unblock-policy".equals(action)) {
+            if (myUid != 1000) {
+                throw new SecurityException("unblock-policy requires uid=1000");
+            }
+            boolean allClear = true;
+            for (int i = 1; i < args.length; i++) {
+                int uid = parseUidArg(args[i]);
+                boolean before = inspect(uid);
+                boolean accepted = change("netpolicy", 1002, uid, 1);
+                boolean after = inspect(uid);
+                if (after) allClear = false;
+                System.out.println("uid=" + uid + " policy before=" + before
+                        + " accepted=" + accepted + " after=" + after);
+            }
+            if (!allClear) {
+                System.exit(2);
+            }
+            return;
         }
+
+        if ("unblock-packets".equals(action)) {
+            if (myUid != 0) {
+                throw new SecurityException("unblock-packets requires uid=0");
+            }
+            for (int i = 1; i < args.length; i++) {
+                int uid = parseUidArg(args[i]);
+                boolean before = inspect(uid);
+                boolean accepted = change("network_management", 1111, uid, 1);
+                boolean after = inspect(uid);
+                System.out.println("uid=" + uid + " packets before=" + before
+                        + " accepted=" + accepted + " after=" + after);
+            }
+            System.out.println("android_id=" + checkAndroidId());
+            return;
+        }
+
+        if (args.length != 2) {
+            throw new IllegalArgumentException("Expected single <uid> for action: " + action);
+        }
+        int uid = parseUidArg(args[1]);
         System.out.println("callerUid=" + myUid + " targetUid=" + uid);
 
         if ("probe".equals(action)) {
