@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ClipDrawable;
@@ -21,6 +22,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -45,7 +47,9 @@ public class MainActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private IShellWorker worker;
     private boolean bindingService = false;
+    private long bindingStartedAtMs = 0L;
     private boolean directRootActive = false;
+    private boolean isForeground = false;
     private boolean busy = false;
     private boolean refreshing = false;
     private boolean permissionRequested = false;
@@ -54,6 +58,8 @@ public class MainActivity extends Activity {
     private boolean recoverySessionActive = false;
     private boolean autoPlayLaunchScheduled = false;
     private String currentAndroidId = "";
+    private String lastLoggedSummary = "";
+    private ThemePalette pal;
 
     private TextView badgeStatus;
     private View badgeDot;
@@ -86,16 +92,99 @@ public class MainActivity extends Activity {
 
     private Runnable pendingAutoRunnable;
 
+    private static final class ThemePalette {
+        final boolean dark;
+        final String pageBg;
+        final String headerTop;
+        final String headerBot;
+        final String cardBg;
+        final String cardStroke;
+        final String textPrimary;
+        final String textSecondary;
+        final String textMuted;
+        final String secBtnTop;
+        final String secBtnBot;
+        final String secBtnStroke;
+        final String secBtnFg;
+        final String chipBg;
+        final String chipStroke;
+        final String chipFg;
+        final String consoleBg;
+        final String consoleStroke;
+        final String consoleFg;
+        final String trackBg;
+
+        final String okBg, okStroke, okFg, okDot;
+        final String warnBg, warnStroke, warnFg, warnDot;
+        final String infoBg, infoStroke, infoFg, infoDot;
+        final String errBg, errStroke, errFg, errDot;
+
+        ThemePalette(boolean dark) {
+            this.dark = dark;
+            if (dark) {
+                pageBg = "#0F172A";
+                headerTop = "#1E293B";
+                headerBot = "#172033";
+                cardBg = "#1E293B";
+                cardStroke = "#334155";
+                textPrimary = "#F8FAFC";
+                textSecondary = "#94A3B8";
+                textMuted = "#94A3B8";
+                secBtnTop = "#1E293B";
+                secBtnBot = "#172033";
+                secBtnStroke = "#334155";
+                secBtnFg = "#E2E8F0";
+                chipBg = "#1E293B";
+                chipStroke = "#334155";
+                chipFg = "#60A5FA";
+                consoleBg = "#0B1220";
+                consoleStroke = "#273549";
+                consoleFg = "#CBD5E1";
+                trackBg = "#334155";
+
+                okBg = "#064E3B"; okStroke = "#10B981"; okFg = "#6EE7B7"; okDot = "#34D399";
+                warnBg = "#451A03"; warnStroke = "#F59E0B"; warnFg = "#FCD34D"; warnDot = "#FBBF24";
+                infoBg = "#172554"; infoStroke = "#3B82F6"; infoFg = "#93C5FD"; infoDot = "#60A5FA";
+                errBg = "#450A0A"; errStroke = "#EF4444"; errFg = "#FCA5A5"; errDot = "#F87171";
+            } else {
+                pageBg = "#F3F6FB";
+                headerTop = "#FFFFFF";
+                headerBot = "#F8FAFC";
+                cardBg = "#FFFFFF";
+                cardStroke = "#DCE4F0";
+                textPrimary = "#0F172A";
+                textSecondary = "#475569";
+                textMuted = "#64748B";
+                secBtnTop = "#FFFFFF";
+                secBtnBot = "#F8FAFC";
+                secBtnStroke = "#CBD5E1";
+                secBtnFg = "#1E293B";
+                chipBg = "#EFF6FF";
+                chipStroke = "#BFDBFE";
+                chipFg = "#2563EB";
+                consoleBg = "#FFFFFF";
+                consoleStroke = "#CBD5E1";
+                consoleFg = "#1E293B";
+                trackBg = "#E2E8F0";
+
+                okBg = "#ECFDF5"; okStroke = "#6EE7B7"; okFg = "#047857"; okDot = "#10B981";
+                warnBg = "#FFFBEB"; warnStroke = "#FCD34D"; warnFg = "#B45309"; warnDot = "#F59E0B";
+                infoBg = "#EFF6FF"; infoStroke = "#93C5FD"; infoFg = "#1D4ED8"; infoDot = "#3B82F6";
+                errBg = "#FEF2F2"; errStroke = "#FCA5A5"; errFg = "#B91C1C"; errDot = "#EF4444";
+            }
+        }
+    }
+
     private final Runnable progressPollRunnable = new Runnable() {
         @Override
         public void run() {
-            if (isFinishing() || isDestroyed()) return;
+            if (isFinishing() || isDestroyed() || !isForeground) return;
             new Thread(() -> {
                 try {
                     if (RootBridge.isPortOpen(RootBridge.GL_PORT)) {
                         JSONObject p = RootBridge.pollProgressDirectRoot();
                         ui.post(() -> {
-                            if (isFinishing() || isDestroyed()) return;
+                            if (isFinishing() || isDestroyed() || !isForeground) return;
                             String st = p.optString("restoreState", "");
                             boolean lock = p.optBoolean("lockActive", false);
                             updateProgressState(st, lock);
@@ -107,7 +196,7 @@ public class MainActivity extends Activity {
                         });
                     } else {
                         ui.post(() -> {
-                            if (!isFinishing() && !isDestroyed()) {
+                            if (!isFinishing() && !isDestroyed() && isForeground) {
                                 probeChannelAndRefresh();
                             }
                         });
@@ -124,12 +213,13 @@ public class MainActivity extends Activity {
                     .daemon(true)
                     .processNameSuffix("shell_worker")
                     .debuggable(false)
-                    .version(4);
+                    .version(5);
 
     private final ServiceConnection workerConn = new ServiceConnection() {
         @Override
         public void onServiceConnected(ComponentName name, IBinder service) {
             bindingService = false;
+            bindingStartedAtMs = 0L;
             worker = IShellWorker.Stub.asInterface(service);
             appendLog("已连接 Shizuku ShellWorker (uid=2000)");
             refreshStatus();
@@ -138,18 +228,23 @@ public class MainActivity extends Activity {
         @Override
         public void onServiceDisconnected(ComponentName name) {
             bindingService = false;
+            bindingStartedAtMs = 0L;
             worker = null;
-            if (!directRootActive) {
+            appendLog("Shizuku ShellWorker 连接已断开");
+            if (!directRootActive && isForeground) {
                 probeChannelAndRefresh();
             }
         }
     };
 
-    private final Shizuku.OnBinderReceivedListener binderReceivedListener = () -> ui.post(this::probeChannelAndRefresh);
+    private final Shizuku.OnBinderReceivedListener binderReceivedListener = () -> ui.post(() -> {
+        if (isForeground) probeChannelAndRefresh();
+    });
     private final Shizuku.OnBinderDeadListener binderDeadListener = () -> ui.post(() -> {
         worker = null;
         bindingService = false;
-        probeChannelAndRefresh();
+        bindingStartedAtMs = 0L;
+        if (isForeground) probeChannelAndRefresh();
     });
     private final Shizuku.OnRequestPermissionResultListener permListener = (requestCode, grantResult) -> {
         if (requestCode == REQ_SHIZUKU) {
@@ -169,12 +264,20 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        installCrashLogger();
+        boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        pal = new ThemePalette(night);
+
         returnedFromRescan = getIntent() != null && getIntent().getBooleanExtra("from_rescan", false);
         if (returnedFromRescan) {
             recoverySessionActive = true;
         }
         buildUi();
         configureSystemBars();
+        loadRecentPersistentLogs();
+        appendLog("应用启动 v1.2.2 (" + (night ? "深色模式" : "浅色模式") + ")");
+
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener);
         Shizuku.addBinderDeadListener(binderDeadListener);
         Shizuku.addRequestPermissionResultListener(permListener);
@@ -182,7 +285,31 @@ public class MainActivity extends Activity {
             showProgressCard("正在完成框架重载后的放行与校验...", 65);
             appendLog("系统框架重载完成，正在接续 Play 缓存与网络放行...");
         }
-        probeChannelAndRefresh();
+    }
+
+    private void installCrashLogger() {
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            try {
+                RootBridge.appendLocalLog(getAppLogFile(),
+                        "CRASH thread=" + t.getName() + " err=" + Log.getStackTraceString(e));
+            } catch (Throwable ignored) {
+            }
+            if (prev != null) {
+                prev.uncaughtException(t, e);
+            }
+        });
+    }
+
+    private File getAppLogFile() {
+        return new File(getFilesDir(), "rodgms.log");
+    }
+
+    private void loadRecentPersistentLogs() {
+        String recent = RootBridge.readTail(getAppLogFile().getAbsolutePath(), 12);
+        if (!recent.trim().isEmpty()) {
+            txtLog.append("── 近期历史记录 ──\n" + recent.trim() + "\n── 当前会话 ──\n");
+        }
     }
 
     @Override
@@ -193,20 +320,32 @@ public class MainActivity extends Activity {
             returnedFromRescan = true;
             recoverySessionActive = true;
             busy = false;
-            probeChannelAndRefresh();
+            if (isForeground) {
+                probeChannelAndRefresh();
+            }
         }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        isForeground = true;
         if (!busy) {
             probeChannelAndRefresh();
         }
     }
 
     @Override
+    protected void onPause() {
+        isForeground = false;
+        cancelPendingAuto();
+        ui.removeCallbacks(progressPollRunnable);
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
+        isForeground = false;
         cancelPendingAuto();
         ui.removeCallbacks(progressPollRunnable);
         Shizuku.removeBinderReceivedListener(binderReceivedListener);
@@ -224,21 +363,22 @@ public class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     private void configureSystemBars() {
         Window w = getWindow();
-        w.setStatusBarColor(Color.parseColor("#070B14"));
-        w.setNavigationBarColor(Color.parseColor("#070B14"));
+        int barColor = Color.parseColor(pal.pageBg);
+        w.setStatusBarColor(barColor);
+        w.setNavigationBarColor(barColor);
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController c = w.getInsetsController();
             if (c != null) {
-                c.setSystemBarsAppearance(0,
-                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
-                                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+                int lightFlags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                c.setSystemBarsAppearance(pal.dark ? 0 : lightFlags, lightFlags);
             }
         }
     }
 
     private void buildUi() {
         FrameLayout outer = new FrameLayout(this);
-        outer.setBackgroundColor(Color.parseColor("#070B14"));
+        outer.setBackgroundColor(Color.parseColor(pal.pageBg));
 
         ScrollView pageScroll = new ScrollView(this);
         pageScroll.setFillViewport(true);
@@ -266,7 +406,7 @@ public class MainActivity extends Activity {
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.VERTICAL);
         header.setPadding(dp(20), dp(20), dp(20), dp(18));
-        header.setBackground(gradientCard("#111B33", "#0D1528", "#263554", 20));
+        header.setBackground(gradientCard(pal.headerTop, pal.headerBot, pal.cardStroke, 20));
 
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -285,14 +425,14 @@ public class MainActivity extends Activity {
 
         TextView title = new TextView(this);
         title.setText("ROD GMS 助手");
-        title.setTextColor(Color.parseColor("#F8FAFC"));
+        title.setTextColor(Color.parseColor(pal.textPrimary));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
         title.setTypeface(null, Typeface.BOLD);
         titleCol.addView(title);
 
         TextView sub = new TextView(this);
         sub.setText("HONOR Pad V8 Pro · 原生 Google Play 恢复与直连");
-        sub.setTextColor(Color.parseColor("#94A3B8"));
+        sub.setTextColor(Color.parseColor(pal.textSecondary));
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         sub.setPadding(0, dp(3), 0, 0);
         titleCol.addView(sub);
@@ -312,18 +452,18 @@ public class MainActivity extends Activity {
         badgeBox.setOrientation(LinearLayout.HORIZONTAL);
         badgeBox.setGravity(Gravity.CENTER_VERTICAL);
         badgeBox.setPadding(dp(12), dp(6), dp(14), dp(6));
-        badgeBox.setBackground(rounded("#17243D", "#3B82F6", 20));
+        badgeBox.setBackground(rounded(pal.infoBg, pal.infoStroke, 20));
 
         badgeDot = new View(this);
         LinearLayout.LayoutParams bdLp = new LinearLayout.LayoutParams(dp(8), dp(8));
         bdLp.rightMargin = dp(8);
         badgeDot.setLayoutParams(bdLp);
-        badgeDot.setBackground(circle("#60A5FA"));
+        badgeDot.setBackground(circle(pal.infoDot));
         badgeBox.addView(badgeDot);
 
         badgeStatus = new TextView(this);
         badgeStatus.setText("正在检查设备状态...");
-        badgeStatus.setTextColor(Color.parseColor("#93C5FD"));
+        badgeStatus.setTextColor(Color.parseColor(pal.infoFg));
         badgeStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         badgeStatus.setTypeface(null, Typeface.BOLD);
         badgeBox.addView(badgeStatus);
@@ -334,8 +474,8 @@ public class MainActivity extends Activity {
         pillRow.addView(spacer);
 
         TextView chipKernel = new TextView(this);
-        chipKernel.setText("v1.2.1 · SDK 34");
-        chipKernel.setTextColor(Color.parseColor("#64748B"));
+        chipKernel.setText("v1.2.2 · SDK 34");
+        chipKernel.setTextColor(Color.parseColor(pal.textMuted));
         chipKernel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         chipKernel.setTypeface(Typeface.MONOSPACE);
         pillRow.addView(chipKernel);
@@ -347,7 +487,7 @@ public class MainActivity extends Activity {
         progressCard = new LinearLayout(this);
         progressCard.setOrientation(LinearLayout.VERTICAL);
         progressCard.setPadding(dp(16), dp(12), dp(16), dp(14));
-        progressCard.setBackground(rounded("#0B1325", "#1E3A8A", 14));
+        progressCard.setBackground(rounded(pal.infoBg, pal.infoStroke, 14));
         LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         pcLp.topMargin = dp(12);
@@ -360,7 +500,7 @@ public class MainActivity extends Activity {
 
         txtProgressLabel = new TextView(this);
         txtProgressLabel.setText("准备恢复...");
-        txtProgressLabel.setTextColor(Color.parseColor("#E2E8F0"));
+        txtProgressLabel.setTextColor(Color.parseColor(pal.textPrimary));
         txtProgressLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         txtProgressLabel.setTypeface(null, Typeface.BOLD);
         txtProgressLabel.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -368,7 +508,7 @@ public class MainActivity extends Activity {
 
         txtProgressPct = new TextView(this);
         txtProgressPct.setText("0%");
-        txtProgressPct.setTextColor(Color.parseColor("#60A5FA"));
+        txtProgressPct.setTextColor(Color.parseColor(pal.infoFg));
         txtProgressPct.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         txtProgressPct.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         pTop.addView(txtProgressPct);
@@ -377,7 +517,7 @@ public class MainActivity extends Activity {
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(1000);
         progressBar.setProgress(0);
-        progressBar.setProgressDrawable(makeProgressDrawable("#1E293B", "#3B82F6"));
+        progressBar.setProgressDrawable(makeProgressDrawable(pal.trackBg, pal.infoDot));
         LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(7));
         pbLp.topMargin = dp(8);
@@ -426,7 +566,7 @@ public class MainActivity extends Activity {
 
         txtHint = new TextView(this);
         txtHint.setText("每次重启仅需 1 次恢复；提权后即使 Shizuku 退出也能直连工作");
-        txtHint.setTextColor(Color.parseColor("#64748B"));
+        txtHint.setTextColor(Color.parseColor(pal.textMuted));
         txtHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         txtHint.setGravity(Gravity.CENTER);
         txtHint.setPadding(0, dp(7), 0, dp(2));
@@ -439,14 +579,16 @@ public class MainActivity extends Activity {
         r2Lp.topMargin = dp(10);
         row2.setLayoutParams(r2Lp);
 
-        btnSecondary = makeButton("仅放行网络 · 不重载", "#131D33", "#0F172A", "#263554", "#CBD5E1", 46, 12);
+        btnSecondary = makeButton("仅放行网络 · 不重载",
+                pal.secBtnTop, pal.secBtnBot, pal.secBtnStroke, pal.secBtnFg, 46, 12);
         btnSecondary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, dp(46), 1f);
         sLp.rightMargin = dp(5);
         btnSecondary.setLayoutParams(sLp);
         row2.addView(btnSecondary);
 
-        btnTertiary = makeButton("刷新缓存与权限", "#131D33", "#0F172A", "#263554", "#CBD5E1", 46, 12);
+        btnTertiary = makeButton("刷新缓存与权限",
+                pal.secBtnTop, pal.secBtnBot, pal.secBtnStroke, pal.secBtnFg, 46, 12);
         btnTertiary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, dp(46), 1f);
         tLp.leftMargin = dp(5);
@@ -465,8 +607,8 @@ public class MainActivity extends Activity {
         logBar.setLayoutParams(lbLp);
 
         TextView logTitle = new TextView(this);
-        logTitle.setText("实时执行日志");
-        logTitle.setTextColor(Color.parseColor("#94A3B8"));
+        logTitle.setText("实时诊断日志（已持久保存）");
+        logTitle.setTextColor(Color.parseColor(pal.textSecondary));
         logTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         logTitle.setTypeface(null, Typeface.BOLD);
         logTitle.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -474,6 +616,7 @@ public class MainActivity extends Activity {
 
         btnCopyId = makeChipAction("复制 GSF ID");
         btnCopyId.setOnClickListener(v -> {
+            cancelPendingAuto();
             if (currentAndroidId.isEmpty() || "0".equals(currentAndroidId)) {
                 appendLog("暂无有效的 GSF ID，可先点左下角【仅放行网络】触发 Checkin");
             } else {
@@ -483,7 +626,13 @@ public class MainActivity extends Activity {
         logBar.addView(btnCopyId);
 
         btnCopyLog = makeChipAction("复制日志");
-        btnCopyLog.setOnClickListener(v -> copyText("ROD GMS 日志", txtLog.getText().toString()));
+        btnCopyLog.setOnClickListener(v -> {
+            cancelPendingAuto();
+            String diskLog = RootBridge.readTail(getAppLogFile().getAbsolutePath(), 80);
+            String full = txtLog.getText().toString()
+                    + (diskLog.isEmpty() ? "" : "\n--- disk rodgms.log ---\n" + diskLog);
+            copyText("ROD GMS 完整日志", full);
+        });
         logBar.addView(btnCopyLog);
 
         btnRefresh = makeChipAction("↻ 刷新");
@@ -495,14 +644,14 @@ public class MainActivity extends Activity {
         root.addView(logBar);
 
         logScroll = new ScrollView(this);
-        logScroll.setBackground(rounded("#050811", "#1B253B", 14));
+        logScroll.setBackground(rounded(pal.consoleBg, pal.consoleStroke, 14));
         logScroll.setPadding(dp(14), dp(12), dp(14), dp(12));
         LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(200), 1f);
         logScroll.setLayoutParams(scLp);
 
         txtLog = new TextView(this);
-        txtLog.setTextColor(Color.parseColor("#BAE6FD"));
+        txtLog.setTextColor(Color.parseColor(pal.consoleFg));
         txtLog.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         txtLog.setLineSpacing(dp(2), 1.0f);
         txtLog.setTypeface(Typeface.MONOSPACE);
@@ -533,13 +682,13 @@ public class MainActivity extends Activity {
         txtProgressLabel.setText(label);
         txtProgressPct.setText(pct + "%");
         if (pct >= 100) {
-            progressCard.setBackground(rounded("#052E16", "#10B981", 14));
-            txtProgressPct.setTextColor(Color.parseColor("#34D399"));
-            progressBar.setProgressDrawable(makeProgressDrawable("#064E3B", "#10B981"));
+            progressCard.setBackground(rounded(pal.okBg, pal.okStroke, 14));
+            txtProgressPct.setTextColor(Color.parseColor(pal.okFg));
+            progressBar.setProgressDrawable(makeProgressDrawable(pal.trackBg, pal.okDot));
         } else {
-            progressCard.setBackground(rounded("#0B1325", "#1E3A8A", 14));
-            txtProgressPct.setTextColor(Color.parseColor("#60A5FA"));
-            progressBar.setProgressDrawable(makeProgressDrawable("#1E293B", "#3B82F6"));
+            progressCard.setBackground(rounded(pal.infoBg, pal.infoStroke, 14));
+            txtProgressPct.setTextColor(Color.parseColor(pal.infoFg));
+            progressBar.setProgressDrawable(makeProgressDrawable(pal.trackBg, pal.infoDot));
         }
         int target = Math.max(0, Math.min(1000, pct * 10));
         if (target != currentProgress) {
@@ -568,10 +717,10 @@ public class MainActivity extends Activity {
             showProgressCard("✓ 全部恢复完成，Google Play 已就绪", 100);
         } else if ("FAILED".equals(state)) {
             progressCard.setVisibility(View.VISIBLE);
-            progressCard.setBackground(rounded("#450A0A", "#EF4444", 14));
+            progressCard.setBackground(rounded(pal.errBg, pal.errStroke, 14));
             txtProgressLabel.setText("恢复未完全通过，请查看下方日志");
             txtProgressPct.setText("!");
-            txtProgressPct.setTextColor(Color.parseColor("#FCA5A5"));
+            txtProgressPct.setTextColor(Color.parseColor(pal.errFg));
         } else if (lockActive) {
             showProgressCard("后台恢复进行中...", 55);
         }
@@ -589,7 +738,7 @@ public class MainActivity extends Activity {
         btnPrimary.setText(buttonLabel);
         pendingAutoRunnable = () -> {
             pendingAutoRunnable = null;
-            if (!isFinishing() && !isDestroyed() && !busy) {
+            if (!isFinishing() && !isDestroyed() && isForeground && !busy) {
                 action.run();
             }
         };
@@ -599,10 +748,10 @@ public class MainActivity extends Activity {
     private TextView makeChipAction(String text) {
         TextView tv = new TextView(this);
         tv.setText(text);
-        tv.setTextColor(Color.parseColor("#60A5FA"));
+        tv.setTextColor(Color.parseColor(pal.chipFg));
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         tv.setPadding(dp(10), dp(4), dp(10), dp(4));
-        tv.setBackground(rounded("#111B33", "#1E293B", 12));
+        tv.setBackground(rounded(pal.chipBg, pal.chipStroke, 12));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = dp(6);
@@ -634,7 +783,7 @@ public class MainActivity extends Activity {
         mc.box = new LinearLayout(this);
         mc.box.setOrientation(LinearLayout.VERTICAL);
         mc.box.setPadding(dp(14), dp(12), dp(14), dp(12));
-        mc.box.setBackground(rounded("#10182C", "#1E2B45", 14));
+        mc.box.setBackground(rounded(pal.cardBg, pal.cardStroke, 14));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         if (leftInRow) {
             lp.rightMargin = dp(5);
@@ -651,19 +800,19 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(7), dp(7));
         dLp.rightMargin = dp(6);
         mc.dot.setLayoutParams(dLp);
-        mc.dot.setBackground(circle("#64748B"));
+        mc.dot.setBackground(circle(pal.textMuted));
         labelRow.addView(mc.dot);
 
         TextView lbl = new TextView(this);
         lbl.setText(labelText);
-        lbl.setTextColor(Color.parseColor("#94A3B8"));
+        lbl.setTextColor(Color.parseColor(pal.textSecondary));
         lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         labelRow.addView(lbl);
         mc.box.addView(labelRow);
 
         mc.val = new TextView(this);
         mc.val.setText("检测中...");
-        mc.val.setTextColor(Color.parseColor("#F1F5F9"));
+        mc.val.setTextColor(Color.parseColor(pal.textPrimary));
         mc.val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         mc.val.setTypeface(null, Typeface.BOLD);
         mc.val.setSingleLine(true);
@@ -673,7 +822,7 @@ public class MainActivity extends Activity {
 
         mc.sub = new TextView(this);
         mc.sub.setText("—");
-        mc.sub.setTextColor(Color.parseColor("#64748B"));
+        mc.sub.setTextColor(Color.parseColor(pal.textMuted));
         mc.sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         mc.sub.setSingleLine(true);
         mc.sub.setEllipsize(TextUtils.TruncateAt.END);
@@ -732,6 +881,7 @@ public class MainActivity extends Activity {
     }
 
     private void appendLog(String msg) {
+        RootBridge.appendLocalLog(getAppLogFile(), msg);
         ui.post(() -> {
             if (isFinishing() || isDestroyed()) return;
             txtLog.append("• " + msg + "\n");
@@ -778,8 +928,8 @@ public class MainActivity extends Activity {
         }
         try {
             if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-                setMetric(dotChannel, valChannel, subChannel, "#F59E0B", "等待授权", "#FCD34D", "请点击【始终允许】");
-                setBadge("需要授权 Shizuku", "#2B1E0D", "#F59E0B", "#FCD34D", "#FBBF24");
+                setMetric(dotChannel, valChannel, subChannel, pal.warnDot, "等待授权", pal.warnFg, "请点击【始终允许】");
+                setBadge("需要授权 Shizuku", pal.warnBg, pal.warnStroke, pal.warnFg, pal.warnDot);
                 btnPrimary.setEnabled(true);
                 btnPrimary.setText("授权使用 Shizuku");
                 btnPrimary.setBackground(gradientCard("#D97706", "#B45309", "#F59E0B", 16));
@@ -796,13 +946,18 @@ public class MainActivity extends Activity {
         }
         permissionRequested = false;
 
-        setMetric(dotChannel, valChannel, subChannel, "#34D399", "Shizuku 就绪", "#6EE7B7", "正在连接 UserService...");
+        setMetric(dotChannel, valChannel, subChannel, pal.okDot, "Shizuku 就绪", pal.okFg, "正在连接 UserService...");
+        if (bindingService && (System.currentTimeMillis() - bindingStartedAtMs) > 5000L) {
+            bindingService = false;
+        }
         if (worker == null && !bindingService) {
             bindingService = true;
+            bindingStartedAtMs = System.currentTimeMillis();
             try {
                 Shizuku.bindUserService(workerArgs, workerConn);
             } catch (Throwable t) {
                 bindingService = false;
+                bindingStartedAtMs = 0L;
                 appendLog("绑定 Shizuku UserService 失败: " + t.getMessage());
             }
         } else if (worker != null) {
@@ -812,12 +967,12 @@ public class MainActivity extends Activity {
 
     private void refreshUiDisconnected() {
         ui.removeCallbacks(progressPollRunnable);
-        setMetric(dotChannel, valChannel, subChannel, "#F59E0B", "未启动", "#FCD34D", "需先通过 Shizuku 获取 shell");
-        setMetric(dotGms, valGms, subGms, "#64748B", "待连接", "#94A3B8", "等待通道就绪");
-        setMetric(dotNet, valNet, subNet, "#64748B", "待连接", "#94A3B8", "—");
-        setMetric(dotVending, valVending, subVending, "#64748B", "待连接", "#94A3B8", "—");
+        setMetric(dotChannel, valChannel, subChannel, pal.warnDot, "未启动", pal.warnFg, "需先通过 Shizuku 获取 shell");
+        setMetric(dotGms, valGms, subGms, pal.textMuted, "待连接", pal.textSecondary, "等待通道就绪");
+        setMetric(dotNet, valNet, subNet, pal.textMuted, "待连接", pal.textSecondary, "—");
+        setMetric(dotVending, valVending, subVending, pal.textMuted, "待连接", pal.textSecondary, "—");
 
-        setBadge("等待 Shizuku 启动", "#2B1E0D", "#F59E0B", "#FCD34D", "#FBBF24");
+        setBadge("等待 Shizuku 启动", pal.warnBg, pal.warnStroke, pal.warnFg, pal.warnDot);
         btnPrimary.setEnabled(true);
         btnPrimary.setText("打开 Shizuku 并点击【启动】");
         btnPrimary.setBackground(gradientCard("#D97706", "#B45309", "#F59E0B", 16));
@@ -875,6 +1030,7 @@ public class MainActivity extends Activity {
 
     private void launchPlayStore() {
         cancelPendingAuto();
+        if (!isForeground) return;
         Intent it = getPackageManager().getLaunchIntentForPackage("com.android.vending");
         if (it != null) {
             startActivity(it);
@@ -907,37 +1063,47 @@ public class MainActivity extends Activity {
         String model = j.optString("model", "");
         String kernel = j.optString("kernel", "");
 
+        String summary = "STATE ch=" + channel + " root=" + rootOpen + " mounted=" + mounted
+                + " gmsRes=" + gmsRestricted + " playRes=" + playRestricted
+                + " aid=" + (androidId.isEmpty() ? "0" : androidId) + " wl=" + wl;
+        if (!summary.equals(lastLoggedSummary)) {
+            lastLoggedSummary = summary;
+            RootBridge.appendLocalLog(getAppLogFile(), summary);
+        }
+
         if ("root_direct".equals(channel) || rootOpen) {
-            setMetric(dotChannel, valChannel, subChannel, "#10B981", "Root 直连", "#6EE7B7", ":34567 已就绪 · 免 Shizuku");
+            setMetric(dotChannel, valChannel, subChannel, pal.okDot, "Root 直连", pal.okFg, ":34567 已就绪 · 免 Shizuku");
         } else {
-            setMetric(dotChannel, valChannel, subChannel, "#10B981", "Shizuku", "#6EE7B7", "uid=2000 (shell)");
+            setMetric(dotChannel, valChannel, subChannel, pal.okDot, "Shizuku", pal.okFg, "uid=2000 (shell)");
         }
 
         boolean netBlocked = gmsRestricted || playRestricted;
         boolean missingId = androidId.isEmpty() || "0".equals(androidId);
 
         if (mounted) {
-            setMetric(dotGms, valGms, subGms, "#10B981", "已系统级挂载", "#6EE7B7",
+            setMetric(dotGms, valGms, subGms, pal.okDot, "已系统级挂载", pal.okFg,
                     "GMS " + gmsVer + (backupReady ? " · ID已备份" : ""));
             if (netBlocked) {
-                setMetric(dotNet, valNet, subNet, "#F59E0B", "HAware 受限", "#FCD34D", "正在准备自动放行");
+                setMetric(dotNet, valNet, subNet, pal.warnDot, "HAware 受限", pal.warnFg, "正在准备自动放行");
             } else if (missingId) {
-                setMetric(dotNet, valNet, subNet, "#F59E0B", "待 Checkin", "#FCD34D", "缺少 GSF android_id");
+                setMetric(dotNet, valNet, subNet, pal.warnDot, "待 Checkin", pal.warnFg, "缺少 GSF android_id");
             } else {
-                String shortId = androidId.length() > 10 ? androidId.substring(0, 6) + "…" + androidId.substring(androidId.length() - 4) : androidId;
-                setMetric(dotNet, valNet, subNet, "#10B981", "网络已放行", "#6EE7B7", "GSF ID: " + shortId);
+                String shortId = androidId.length() > 10
+                        ? androidId.substring(0, 6) + "…" + androidId.substring(androidId.length() - 4)
+                        : androidId;
+                setMetric(dotNet, valNet, subNet, pal.okDot, "网络已放行", pal.okFg, "GSF ID: " + shortId);
             }
             setMetric(dotVending, valVending, subVending,
-                    wl ? "#10B981" : "#F59E0B",
+                    wl ? pal.okDot : pal.warnDot,
                     vendVer,
-                    wl ? "#6EE7B7" : "#FCD34D",
+                    wl ? pal.okFg : pal.warnFg,
                     (wl ? "白名单就绪" : "待补白名单") + " · " + cacheCnt + " 分包缓存");
         } else {
-            setMetric(dotGms, valGms, subGms, "#F59E0B", "未挂载", "#FCD34D",
+            setMetric(dotGms, valGms, subGms, pal.warnDot, "未挂载", pal.warnFg,
                     (gmsSysReady && glReady) ? "本地资源与提权模块就绪" : "缺少 gl_sdy 或 gms_sys");
-            setMetric(dotNet, valNet, subNet, "#64748B", "待恢复", "#94A3B8",
+            setMetric(dotNet, valNet, subNet, pal.textMuted, "待恢复", pal.textSecondary,
                     backupReady ? "含 GSF ID 离线备份" : "挂载后自动放行");
-            setMetric(dotVending, valVending, subVending, "#64748B", "待挂载", "#94A3B8",
+            setMetric(dotVending, valVending, subVending, pal.textMuted, "待挂载", pal.textSecondary,
                     cacheCnt + " 个离线缓存包");
         }
 
@@ -949,7 +1115,7 @@ public class MainActivity extends Activity {
         }
 
         if (!compatOk) {
-            setBadge("设备或内核不兼容", "#450A0A", "#EF4444", "#FCA5A5", "#F87171");
+            setBadge("设备或内核不兼容", pal.errBg, pal.errStroke, pal.errFg, pal.errDot);
             btnPrimary.setEnabled(false);
             btnPrimary.setText("已拦截：内核不匹配");
             btnSecondary.setEnabled(false);
@@ -961,12 +1127,14 @@ public class MainActivity extends Activity {
         if (lockActive) {
             recoverySessionActive = true;
             updateProgressState(state, true);
-            setBadge("后台恢复执行中 (" + state + ")", "#17243D", "#3B82F6", "#93C5FD", "#60A5FA");
+            setBadge("后台恢复执行中 (" + state + ")", pal.infoBg, pal.infoStroke, pal.infoFg, pal.infoDot);
             btnPrimary.setEnabled(false);
             btnPrimary.setText("恢复进行中，完成后将自动就绪...");
             btnSecondary.setEnabled(false);
             btnTertiary.setEnabled(false);
-            ui.postDelayed(progressPollRunnable, 900);
+            if (isForeground) {
+                ui.postDelayed(progressPollRunnable, 900);
+            }
             return;
         }
 
@@ -984,10 +1152,10 @@ public class MainActivity extends Activity {
         if (mounted) {
             if (netBlocked || missingId) {
                 setBadge(netBlocked ? "HAware 网络受限 · 正在放行" : "Checkin 待同步 · 正在处理",
-                        "#2B1E0D", "#F59E0B", "#FCD34D", "#FBBF24");
+                        pal.warnBg, pal.warnStroke, pal.warnFg, pal.warnDot);
                 btnPrimary.setEnabled(true);
                 btnPrimary.setBackground(gradientCard("#D97706", "#B45309", "#F59E0B", 16));
-                if (!autoFlowTriggered) {
+                if (!autoFlowTriggered && isForeground) {
                     autoFlowTriggered = true;
                     txtHint.setText("检测到网络或 Checkin 未就绪，2 秒后自动放行（点按钮可取消）");
                     btnPrimary.setOnClickListener(v -> {
@@ -1004,16 +1172,16 @@ public class MainActivity extends Activity {
                     txtHint.setText("请点击上方按钮完成 HAware 放行与 Checkin");
                 }
             } else {
-                setBadge("Google 服务运行正常", "#064E3B", "#10B981", "#6EE7B7", "#34D399");
+                setBadge("Google 服务运行正常", pal.okBg, pal.okStroke, pal.okFg, pal.okDot);
                 if (recoverySessionActive) {
                     updateProgressState("DONE", false);
                 }
                 btnPrimary.setEnabled(true);
                 btnPrimary.setBackground(gradientCard("#059669", "#047857", "#34D399", 16));
-                if (recoverySessionActive && !autoPlayLaunchScheduled) {
+                if (recoverySessionActive && !autoPlayLaunchScheduled && isForeground) {
                     autoPlayLaunchScheduled = true;
                     recoverySessionActive = false;
-                    txtHint.setText("✓ 已全部就绪！2.5 秒后自动打开 Google Play（点左下/下方按钮可取消留在本页）");
+                    txtHint.setText("✓ 已全部就绪！2.5 秒后自动打开 Google Play（点按钮可留在本页）");
                     btnPrimary.setOnClickListener(v -> {
                         cancelPendingAuto();
                         btnPrimary.setText("打开 Google Play 商店");
@@ -1028,10 +1196,10 @@ public class MainActivity extends Activity {
                 }
             }
         } else {
-            setBadge("待恢复（开机后 1 次即可）", "#17243D", "#3B82F6", "#93C5FD", "#60A5FA");
+            setBadge("待恢复（开机后 1 次即可）", pal.infoBg, pal.infoStroke, pal.infoFg, pal.infoDot);
             btnPrimary.setEnabled(true);
             btnPrimary.setBackground(gradientCard("#2563EB", "#1D4ED8", "#60A5FA", 16));
-            if (gmsSysReady && glReady && !autoFlowTriggered) {
+            if (gmsSysReady && glReady && !autoFlowTriggered && isForeground) {
                 autoFlowTriggered = true;
                 txtHint.setText("冷启动自动恢复将在 2 秒后开始（点按钮可取消；会短暂重载桌面约 25 秒）");
                 btnPrimary.setOnClickListener(v -> {
@@ -1086,12 +1254,18 @@ public class MainActivity extends Activity {
                     appendLog(safeRes.isEmpty() ? "(无输出)" : safeRes);
                     if ("RESCAN_STARTED".equals(safeRes)) {
                         showProgressCard("③ 正在等待系统框架重载完成...", 50);
-                        setBadge("框架重载与 Play 恢复中（完成后自动返回）", "#17243D", "#3B82F6", "#93C5FD", "#60A5FA");
-                        ui.postDelayed(progressPollRunnable, 2000);
+                        setBadge("框架重载与 Play 恢复中（完成后自动返回）", pal.infoBg, pal.infoStroke, pal.infoFg, pal.infoDot);
+                        if (isForeground) {
+                            ui.postDelayed(progressPollRunnable, 2000);
+                        }
+                    } else if ("ALREADY_MOUNTED".equals(safeRes)) {
+                        recoverySessionActive = false;
+                        progressCard.setVisibility(View.GONE);
+                        probeChannelAndRefresh();
                     } else if (safeRes.startsWith("ERR:") || safeRes.startsWith("BUSY:")) {
                         recoverySessionActive = false;
                         updateProgressState("FAILED", false);
-                        setBadge("操作未完成 · 请查看日志", "#450A0A", "#EF4444", "#FCA5A5", "#F87171");
+                        setBadge("操作未完成 · 请查看日志", pal.errBg, pal.errStroke, pal.errFg, pal.errDot);
                         btnPrimary.setEnabled(true);
                         btnSecondary.setEnabled(true);
                         btnTertiary.setEnabled(true);

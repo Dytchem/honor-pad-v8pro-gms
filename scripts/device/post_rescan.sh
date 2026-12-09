@@ -39,8 +39,14 @@ harden_port_34567 >/dev/null 2>&1 || true
 
 CALLBACK_ACT="${1:-com.dytchem.rodgms/.MainActivity}"
 LOG=/data/local/tmp/post_rescan.log
+HIST=/data/local/tmp/rodgms_history.log
 STATE=/data/local/tmp/gms_restore.state
 LOCK=/data/local/tmp/gms_restore.lock
+
+rm -f /data/local/tmp/gms_net.state 2>/dev/null || true
+if [ -f "$LOG" ]; then
+  cp -f "$LOG" "$LOG.prev" 2>/dev/null || true
+fi
 
 set_state() {
   printf "STATE=%s\nUPDATED=%s\n" "$1" "$(date +%s 2>/dev/null || echo 0)" > "$STATE" 2>/dev/null || true
@@ -135,6 +141,10 @@ harden_port_34567 && echo "PORT_34567_LOOPBACK_ONLY" >> "$LOG"
 
 echo "SELINUX=$(getenforce 2>/dev/null)" >> "$LOG"
 echo "=== POST_RESCAN_DONE $(date) ===" >> "$LOG"
+{
+  printf "[%s] POST_RESCAN unblock_ok=%s selinux=%s\n" "$(date '+%Y-%m-%d %H:%M:%S')" "$UNBLOCK_OK" "$(getenforce 2>/dev/null)"
+} >> "$HIST" 2>/dev/null || true
+chmod 644 "$HIST" 2>/dev/null || true
 if [ "$UNBLOCK_OK" -eq 1 ]; then
   set_state "DONE"
 else

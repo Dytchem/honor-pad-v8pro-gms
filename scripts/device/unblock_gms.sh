@@ -64,7 +64,9 @@ read_android_id() {
 BACKUP_DIR="/data/local/tmp/gms_sys/checkin_backup"
 GSERV_DB="/data/user/0/com.google.android.gsf/databases/gservices.db"
 TOKEN_FILE="/data/user/0/com.google.android.gms/files/checkin_id_token"
+PSTATE_FILE="/data/user/0/com.google.android.gms/files/checkin/shared/persistent_state_data_store.pb"
 NET_STATE="/data/local/tmp/gms_net.state"
+HIST="/data/local/tmp/rodgms_history.log"
 
 ANDROID_ID=$(printf "%s\n" "$PACKETS_OUT" | sed -n 's/^android_id=//p' | head -n 1)
 ANDROID_ID=${ANDROID_ID:-0}
@@ -88,6 +90,13 @@ if [ "$ANDROID_ID" = "0" ] || [ -z "$ANDROID_ID" ]; then
     chown "$GMS_UID:$GMS_UID" "$TOKEN_FILE" 2>/dev/null || true
     chmod 660 "$TOKEN_FILE" 2>/dev/null || true
     chcon u:object_r:privapp_data_file:s0:c512,c768 "$TOKEN_FILE" 2>/dev/null || true
+    if [ -s "$BACKUP_DIR/persistent_state_data_store.pb" ]; then
+      mkdir -p /data/user/0/com.google.android.gms/files/checkin/shared
+      cp -f "$BACKUP_DIR/persistent_state_data_store.pb" "$PSTATE_FILE"
+      chown "$GMS_UID:$GMS_UID" "$PSTATE_FILE" 2>/dev/null || true
+      chmod 600 "$PSTATE_FILE" 2>/dev/null || true
+      chcon u:object_r:privapp_data_file:s0:c512,c768 "$PSTATE_FILE" 2>/dev/null || true
+    fi
   fi
 
   echo "=== TRIGGER CHECKIN (clear backoff + SECRET_CODE 2432546) ==="
@@ -111,6 +120,9 @@ if [ -n "$ANDROID_ID" ] && [ "$ANDROID_ID" != "0" ] && [ -s "$GSERV_DB" ]; then
   if [ -s "$TOKEN_FILE" ]; then
     cp -f "$TOKEN_FILE" "$BACKUP_DIR/checkin_id_token.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/checkin_id_token.tmp" "$BACKUP_DIR/checkin_id_token" 2>/dev/null || true
   fi
+  if [ -s "$PSTATE_FILE" ]; then
+    cp -f "$PSTATE_FILE" "$BACKUP_DIR/persistent_state_data_store.pb.tmp" 2>/dev/null && mv -f "$BACKUP_DIR/persistent_state_data_store.pb.tmp" "$BACKUP_DIR/persistent_state_data_store.pb" 2>/dev/null || true
+  fi
 fi
 
 if [ "$NEED_VENDING_RESTART" -eq 1 ] && [ "$ANDROID_ID" != "0" ] && [ -n "$ANDROID_ID" ]; then
@@ -124,6 +136,14 @@ fi
   printf "UPDATED=%s\n" "$(date +%s 2>/dev/null || echo 0)"
 } > "$NET_STATE" 2>/dev/null || true
 chmod 644 "$NET_STATE" 2>/dev/null || true
+
+{
+  printf "[%s] UNBLOCK policy_rc=%s gms_res=%s play_res=%s android_id=%s\n" "$(date '+%Y-%m-%d %H:%M:%S')" "$POLICY_RC" "$GMS_RES" "$PLAY_RES" "$ANDROID_ID"
+} >> "$HIST" 2>/dev/null || true
+if [ -f "$HIST" ] && [ "$(wc -l < "$HIST" 2>/dev/null || echo 0)" -gt 350 ]; then
+  tail -n 250 "$HIST" > "$HIST.tmp" 2>/dev/null && mv -f "$HIST.tmp" "$HIST" 2>/dev/null || true
+fi
+chmod 644 "$HIST" 2>/dev/null || true
 
 if [ "$POLICY_RC" -eq 0 ] && [ "$GMS_RES" = "false" ] && [ "$PLAY_RES" = "false" ] && [ -n "$ANDROID_ID" ] && [ "$ANDROID_ID" != "0" ]; then
   echo "UNBLOCK_VERIFIED_OK android_id=$ANDROID_ID"

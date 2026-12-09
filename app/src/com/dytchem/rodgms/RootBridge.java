@@ -6,14 +6,18 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FileWriter;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
+import java.util.Date;
 import java.util.Deque;
+import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -29,6 +33,7 @@ final class RootBridge {
     static final String LOCK_DIR = TMP_DIR + "/gms_restore.lock";
     static final String STATE_FILE = TMP_DIR + "/gms_restore.state";
     static final String NET_STATE_FILE = TMP_DIR + "/gms_net.state";
+    static final String HISTORY_LOG = TMP_DIR + "/rodgms_history.log";
     static final String POST_LOG = TMP_DIR + "/post_rescan.log";
     static final String GL_BIN = TMP_DIR + "/gl_sdy";
     static final int GL_PORT = 34567;
@@ -47,8 +52,8 @@ final class RootBridge {
     };
 
     private static final Object SNAPSHOT_LOCK = new Object();
+    private static final Object LOG_LOCK = new Object();
     private static volatile String lastSnapshottedVersion = "";
-    private static volatile boolean assetsExtractedThisRun = false;
 
     private RootBridge() {
     }
@@ -82,27 +87,59 @@ final class RootBridge {
         }
     }
 
+    static String nowTs() {
+        return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date());
+    }
+
+    static void appendLocalLog(File logFile, String line) {
+        if (logFile == null || line == null) return;
+        synchronized (LOG_LOCK) {
+            try {
+                File parent = logFile.getParentFile();
+                if (parent != null && !parent.exists()) {
+                    parent.mkdirs();
+                }
+                if (logFile.exists() && logFile.length() > 262144L) {
+                    File prev = new File(logFile.getAbsolutePath() + ".1");
+                    if (prev.exists()) prev.delete();
+                    logFile.renameTo(prev);
+                }
+                try (FileWriter fw = new FileWriter(logFile, true)) {
+                    fw.write("[" + nowTs() + "] " + line + "\n");
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    static void appendHistoryDirect(String tag, String msg) {
+        appendLocalLog(new File(HISTORY_LOG), tag + " " + msg);
+    }
+
     static String sendRootCommand(String cmd, int timeoutMs) throws Exception {
         StringBuilder out = new StringBuilder();
+        String marker = "__RCMD_" + System.nanoTime() + "__";
         try (Socket s = new Socket()) {
             s.connect(new InetSocketAddress("127.0.0.1", GL_PORT), 3000);
             s.setSoTimeout(timeoutMs);
             OutputStream os = s.getOutputStream();
-            String payload = cmd + "\necho __ROOT_CMD_END__\nexit\n";
+            String payload = cmd + "\necho " + marker + "\nexit\n";
             os.write(payload.getBytes(StandardCharsets.UTF_8));
             os.flush();
             try (BufferedReader r = new BufferedReader(
                     new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = r.readLine()) != null) {
-                    if (line.contains("__ROOT_CMD_END__")) {
+                    if (line.contains(marker)) {
                         break;
                     }
                     if (line.startsWith("sh: can't find tty fd")
                             || line.startsWith("sh: warning: won't have full job control")) {
                         continue;
                     }
-                    line = line.replaceFirst("^(?:[0-9]+\\|)?:/[^#]*#\\s*", "");
+                    while (line.matches("^(?:[0-9]+\\|)?:/[^#\\r\\n]*#.*")) {
+                        line = line.replaceFirst("^(?:[0-9]+\\|)?:/[^#\\r\\n]*#\\s*", "");
+                    }
                     if (line.trim().isEmpty()) {
                         continue;
                     }
@@ -115,11 +152,15 @@ final class RootBridge {
 
     static void extractAssetsToDir(String apkPath, File destDir) throws Exception {
         if (apkPath == null || apkPath.isEmpty()) return;
-        if (assetsExtractedThisRun && new File(destDir, "unblock_gms.sh").isFile()) {
-            return;
-        }
         File apk = new File(apkPath);
         if (!apk.exists()) return;
+        String stamp = apk.lastModified() + ":" + apk.length();
+        File stampFile = new File(destDir, ".apk_stamp");
+        if (stamp.equals(readFileTrim(stampFile.getAbsolutePath()))
+                && new File(destDir, "unblock_gms.sh").isFile()
+                && new File(destDir, "network-control.dex").isFile()) {
+            return;
+        }
         if (!destDir.exists() && !destDir.mkdirs()) {
             throw new IllegalStateException("Cannot create payload dir: " + destDir);
         }
@@ -129,9 +170,6 @@ final class RootBridge {
                 ZipEntry entry = zip.getEntry("assets/" + name);
                 if (entry == null) continue;
                 File outFile = new File(destDir, name);
-                if (outFile.exists() && outFile.length() == entry.getSize()) {
-                    continue;
-                }
                 if (isTmpDir && "gl_sdy".equals(name) && isPortOpen(GL_PORT) && outFile.exists()) {
                     continue;
                 }
@@ -148,7 +186,10 @@ final class RootBridge {
                         + tmpFile.getAbsolutePath() + "' '" + outFile.getAbsolutePath() + "'");
             }
         }
-        assetsExtractedThisRun = true;
+        try (FileWriter fw = new FileWriter(stampFile, false)) {
+            fw.write(stamp + "\n");
+        } catch (Exception ignored) {
+        }
     }
 
     /**
@@ -156,16 +197,19 @@ final class RootBridge {
      */
     static JSONObject pollProgressDirectRoot() throws Exception {
         String raw = sendRootCommand(
-                "echo \"state=$(awk -F= '/^STATE=/{print $2; exit}' '" + STATE_FILE + "' 2>/dev/null)\"\n"
+                "echo \"__KV__:state=$(awk -F= '/^STATE=/{print $2; exit}' '" + STATE_FILE + "' 2>/dev/null)\"\n"
                         + "lock_act=0; if [ -d '" + LOCK_DIR + "' ]; then ts=$(cat '" + LOCK_DIR + "/ts' 2>/dev/null || echo 0); now=$(date +%s); [ $((now - ts)) -lt 180 ] && lock_act=1; fi\n"
-                        + "echo \"lockActive=$lock_act\"",
+                        + "echo \"__KV__:lockActive=$lock_act\"",
                 5000);
         JSONObject j = new JSONObject();
         for (String line : raw.split("\n")) {
-            int eq = line.indexOf('=');
+            int kv = line.indexOf("__KV__:");
+            if (kv < 0) continue;
+            String body = line.substring(kv + "__KV__:".length());
+            int eq = body.indexOf('=');
             if (eq <= 0) continue;
-            String k = line.substring(0, eq).trim();
-            String v = line.substring(eq + 1).trim();
+            String k = body.substring(0, eq).trim();
+            String v = body.substring(eq + 1).trim();
             if ("state".equals(k)) j.put("restoreState", v);
             else if ("lockActive".equals(k)) j.put("lockActive", "1".equals(v));
         }
@@ -338,31 +382,30 @@ final class RootBridge {
                 + "play_res=0; /data/local/tmp/suid 2000 2000 /system/bin/service call netpolicy 1003 i32 $play_uid i32 0 2>/dev/null | grep -q '00000001' && play_res=1\n"
                 + "wl=$(/data/local/tmp/suid 2000 2000 /system/bin/dumpsys deviceidle whitelist 2>/dev/null | grep -E 'com\\.android\\.vending|com\\.google\\.android\\.gms')\n"
                 + "wl_ok=0; echo \"$wl\" | grep -q 'com\\.android\\.vending' && echo \"$wl\" | grep -q 'com\\.google\\.android\\.gms' && wl_ok=1\n"
-                + "aid=$(awk -F= '/^ANDROID_ID=/{print $2; exit}' '" + NET_STATE_FILE + "' 2>/dev/null)\n"
-                + "if [ -z \"$aid\" ] || [ \"$aid\" = \"0\" ]; then "
-                + "_bcp=$(tr '\\0' '\\n' < /proc/$(pidof zygote64 2>/dev/null | awk '{print $1}')/environ 2>/dev/null | grep '^BOOTCLASSPATH=' | cut -d= -f2-); "
+                + "export ANDROID_DATA=/data ANDROID_ART_ROOT=/apex/com.android.art ANDROID_TZDATA_ROOT=/apex/com.android.tzdata ANDROID_ASSETS=/system/app ANDROID_ROOT=/system ANDROID_I18N_ROOT=/apex/com.android.i18n ANDROID_STORAGE=/storage\n"
+                + "zpid=$(pidof zygote64 2>/dev/null | awk '{print $1}'); "
+                + "[ -n \"$zpid\" ] && [ -r \"/proc/$zpid/environ\" ] && _bcp=$(tr '\\0' '\\n' < \"/proc/$zpid/environ\" 2>/dev/null | grep '^BOOTCLASSPATH=' | cut -d= -f2-); "
                 + "[ -n \"$_bcp\" ] && export BOOTCLASSPATH=\"$_bcp\"; "
-                + "aid=$(CLASSPATH=/data/local/tmp/network-control.dex /system/bin/app_process /system/bin HonorNetworkControl check-android-id 2>/dev/null | sed -n 's/^android_id=//p' | head -n 1); "
-                + "fi\n"
+                + "aid=$(CLASSPATH=/data/local/tmp/network-control.dex /system/bin/app_process /system/bin HonorNetworkControl check-android-id 2>/dev/null | sed -n 's/^android_id=//p' | head -n 1)\n"
                 + "lock_act=0; if [ -d '" + LOCK_DIR + "' ]; then ts=$(cat '" + LOCK_DIR + "/ts' 2>/dev/null || echo 0); now=$(date +%s); [ $((now - ts)) -lt 180 ] && lock_act=1; fi\n"
-                + "echo \"mounted=$mounted\"\n"
-                + "echo \"gmsVersion=$gms_ver\"\n"
-                + "echo \"vendingVersion=$vend_ver\"\n"
-                + "echo \"vendingCachedVersion=$(cat '" + VENDING_CACHE + "/.version' 2>/dev/null | tr -cd '0-9')\"\n"
-                + "echo \"vendingCacheCount=$(ls -1 '" + VENDING_CACHE + "'/*.apk 2>/dev/null | wc -l)\"\n"
-                + "echo \"glReady=$([ -x '" + GL_BIN + "' ] && echo 1 || echo 0)\"\n"
-                + "echo \"gmsSysReady=$([ -f '" + GMS_SYS + "/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk' ] && echo 1 || echo 0)\"\n"
-                + "echo \"checkinBackupReady=$([ -s '" + CHECKIN_BACKUP + "/gservices.db' ] && echo 1 || echo 0)\"\n"
-                + "echo \"restoreState=$(awk -F= '/^STATE=/{print $2; exit}' '" + STATE_FILE + "' 2>/dev/null)\"\n"
-                + "echo \"whitelisted=$wl_ok\"\n"
-                + "echo \"gmsRestricted=$gms_res\"\n"
-                + "echo \"playRestricted=$play_res\"\n"
-                + "echo \"androidId=${aid:-}\"\n"
-                + "echo \"lockActive=$lock_act\"\n"
-                + "echo \"selinux=$(getenforce 2>/dev/null)\"\n"
-                + "echo \"kernel=$(uname -r)\"\n"
-                + "echo \"model=$(getprop ro.product.model)\"\n"
-                + "echo \"sdk=$(getprop ro.build.version.sdk)\"\n"
+                + "echo \"__KV__:mounted=$mounted\"\n"
+                + "echo \"__KV__:gmsVersion=$gms_ver\"\n"
+                + "echo \"__KV__:vendingVersion=$vend_ver\"\n"
+                + "echo \"__KV__:vendingCachedVersion=$(cat '" + VENDING_CACHE + "/.version' 2>/dev/null | tr -cd '0-9')\"\n"
+                + "echo \"__KV__:vendingCacheCount=$(ls -1 '" + VENDING_CACHE + "'/*.apk 2>/dev/null | wc -l)\"\n"
+                + "echo \"__KV__:glReady=$([ -x '" + GL_BIN + "' ] && echo 1 || echo 0)\"\n"
+                + "echo \"__KV__:gmsSysReady=$([ -f '" + GMS_SYS + "/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk' ] && echo 1 || echo 0)\"\n"
+                + "echo \"__KV__:checkinBackupReady=$([ -s '" + CHECKIN_BACKUP + "/gservices.db' ] && echo 1 || echo 0)\"\n"
+                + "echo \"__KV__:restoreState=$(awk -F= '/^STATE=/{print $2; exit}' '" + STATE_FILE + "' 2>/dev/null)\"\n"
+                + "echo \"__KV__:whitelisted=$wl_ok\"\n"
+                + "echo \"__KV__:gmsRestricted=$gms_res\"\n"
+                + "echo \"__KV__:playRestricted=$play_res\"\n"
+                + "echo \"__KV__:androidId=${aid:-}\"\n"
+                + "echo \"__KV__:lockActive=$lock_act\"\n"
+                + "echo \"__KV__:selinux=$(getenforce 2>/dev/null)\"\n"
+                + "echo \"__KV__:kernel=$(uname -r)\"\n"
+                + "echo \"__KV__:model=$(getprop ro.product.model)\"\n"
+                + "echo \"__KV__:sdk=$(getprop ro.build.version.sdk)\"\n"
                 + "echo \"---POST_LOG---\"\n"
                 + "tail -n 20 '" + POST_LOG + "' 2>/dev/null || true";
 
@@ -373,7 +416,7 @@ final class RootBridge {
         StringBuilder logTail = new StringBuilder();
         boolean inLog = false;
         for (String line : raw.split("\n")) {
-            if ("---POST_LOG---".equals(line.trim())) {
+            if (line.contains("---POST_LOG---")) {
                 inLog = true;
                 continue;
             }
@@ -381,10 +424,13 @@ final class RootBridge {
                 logTail.append(line).append('\n');
                 continue;
             }
-            int eq = line.indexOf('=');
+            int kv = line.indexOf("__KV__:");
+            if (kv < 0) continue;
+            String body = line.substring(kv + "__KV__:".length());
+            int eq = body.indexOf('=');
             if (eq <= 0) continue;
-            String k = line.substring(0, eq).trim();
-            String v = line.substring(eq + 1).trim();
+            String k = body.substring(0, eq).trim();
+            String v = body.substring(eq + 1).trim();
             switch (k) {
                 case "mounted": j.put("gmsMounted", "1".equals(v)); break;
                 case "glReady": j.put("glReady", "1".equals(v)); break;

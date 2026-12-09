@@ -196,7 +196,12 @@ public class ShellWorker extends IShellWorker.Stub {
             j.put("checkinBackupReady", new File(RootBridge.CHECKIN_BACKUP + "/gservices.db").length() > 0);
             j.put("rootPortOpen", RootBridge.isPortOpen(RootBridge.GL_PORT));
             j.put("restoreState", RootBridge.readKeyVal(RootBridge.STATE_FILE, "STATE"));
-            j.put("androidId", RootBridge.readKeyVal(RootBridge.NET_STATE_FILE, "ANDROID_ID"));
+            String netUpdated = RootBridge.readKeyVal(RootBridge.NET_STATE_FILE, "UPDATED");
+            String netAid = RootBridge.readKeyVal(RootBridge.NET_STATE_FILE, "ANDROID_ID");
+            if (!isStateFreshThisBoot(netUpdated)) {
+                netAid = "";
+            }
+            j.put("androidId", netAid);
             j.put("lockActive", RootBridge.isLockActiveJava());
             j.put("postLogTail", RootBridge.readTail(RootBridge.POST_LOG, 20));
             j.put("compatOk", RootBridge.isCompatDevice(model, sdk, kernel));
@@ -209,8 +214,23 @@ public class ShellWorker extends IShellWorker.Stub {
         return j.toString();
     }
 
+    private static boolean isStateFreshThisBoot(String updatedEpochStr) {
+        if (updatedEpochStr == null || updatedEpochStr.isEmpty()) return false;
+        try {
+            long updated = Long.parseLong(updatedEpochStr);
+            String up = RootBridge.readFileTrim("/proc/uptime");
+            if (up.isEmpty()) return false;
+            double upSec = Double.parseDouble(up.split("\\s+")[0]);
+            long bootEpoch = (System.currentTimeMillis() / 1000L) - (long) upSec;
+            return updated >= (bootEpoch - 5L);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     @Override
     public String runAction(String action, String apkPath) throws RemoteException {
+        RootBridge.appendHistoryDirect("[SHIZUKU_ACTION]", action);
         try {
             if ("snapshot_vending".equals(action)) {
                 deployAssetsFromApk(apkPath);
