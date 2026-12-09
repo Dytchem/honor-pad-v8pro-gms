@@ -15,6 +15,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -37,7 +38,9 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import org.json.JSONObject;
+import moe.shizuku.api.BinderContainer;
 import rikka.shizuku.Shizuku;
+import rikka.shizuku.ShizukuProvider;
 
 import java.io.File;
 
@@ -91,6 +94,13 @@ public class MainActivity extends Activity {
     private TextView btnRefresh;
 
     private Runnable pendingAutoRunnable;
+    private boolean pullingShizukuBinder = false;
+    private long lastBinderRequestBroadcastMs = 0L;
+    private final Runnable shizukuWaitPollRunnable = () -> {
+        if (isForeground && !busy && !directRootActive && !Shizuku.pingBinder()) {
+            probeChannelAndRefresh();
+        }
+    };
 
     private static final class ThemePalette {
         final boolean dark;
@@ -276,7 +286,7 @@ public class MainActivity extends Activity {
         buildUi();
         configureSystemBars();
         loadRecentPersistentLogs();
-        appendLog("应用启动 v1.2.2 (" + (night ? "深色模式" : "浅色模式") + ")");
+        appendLog("应用启动 v1.2.3 (" + (night ? "深色模式" : "浅色模式") + ")");
 
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener);
         Shizuku.addBinderDeadListener(binderDeadListener);
@@ -340,6 +350,7 @@ public class MainActivity extends Activity {
         isForeground = false;
         cancelPendingAuto();
         ui.removeCallbacks(progressPollRunnable);
+        ui.removeCallbacks(shizukuWaitPollRunnable);
         super.onPause();
     }
 
@@ -348,6 +359,7 @@ public class MainActivity extends Activity {
         isForeground = false;
         cancelPendingAuto();
         ui.removeCallbacks(progressPollRunnable);
+        ui.removeCallbacks(shizukuWaitPollRunnable);
         Shizuku.removeBinderReceivedListener(binderReceivedListener);
         Shizuku.removeBinderDeadListener(binderDeadListener);
         Shizuku.removeRequestPermissionResultListener(permListener);
@@ -474,7 +486,7 @@ public class MainActivity extends Activity {
         pillRow.addView(spacer);
 
         TextView chipKernel = new TextView(this);
-        chipKernel.setText("v1.2.2 · SDK 34");
+        chipKernel.setText("v1.2.3 · SDK 34");
         chipKernel.setTextColor(Color.parseColor(pal.textMuted));
         chipKernel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         chipKernel.setTypeface(Typeface.MONOSPACE);
@@ -912,6 +924,7 @@ public class MainActivity extends Activity {
                 if (isFinishing() || isDestroyed()) return;
                 directRootActive = rootOpen;
                 if (rootOpen) {
+                    ui.removeCallbacks(shizukuWaitPollRunnable);
                     refreshStatus();
                 } else {
                     checkAndBindShizuku();
@@ -920,12 +933,67 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    @SuppressWarnings("deprecation")
+    private void tryPullShizukuBinder() {
+        if (pullingShizukuBinder || isFinishing() || isDestroyed()) return;
+        pullingShizukuBinder = true;
+        new Thread(() -> {
+            IBinder pulled = null;
+            try {
+                Uri uri = Uri.parse("content://" + ShizukuProvider.MANAGER_APPLICATION_ID + ".shizuku");
+                Bundle reply = getContentResolver().call(uri, ShizukuProvider.METHOD_GET_BINDER, null, new Bundle());
+                if (reply != null) {
+                    reply.setClassLoader(BinderContainer.class.getClassLoader());
+                    BinderContainer bc = reply.getParcelable(ShizukuProvider.MANAGER_APPLICATION_ID + ".intent.extra.BINDER");
+                    if (bc != null && bc.binder != null && bc.binder.pingBinder()) {
+                        pulled = bc.binder;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            if (pulled == null) {
+                long now = System.currentTimeMillis();
+                if (now - lastBinderRequestBroadcastMs >= 3500L) {
+                    lastBinderRequestBroadcastMs = now;
+                    try {
+                        sendBroadcast(new Intent("rikka.shizuku.intent.action.REQUEST_BINDER")
+                                .setPackage(ShizukuProvider.MANAGER_APPLICATION_ID));
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            final IBinder found = pulled;
+            ui.post(() -> {
+                pullingShizukuBinder = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (found != null) {
+                    try {
+                        if (!Shizuku.pingBinder()) {
+                            Shizuku.onBinderReceived(found, getPackageName());
+                            appendLog("已检测到 Shizuku 启动，正在自动连接...");
+                        } else if (isForeground && !busy) {
+                            probeChannelAndRefresh();
+                        }
+                    } catch (Throwable t) {
+                        appendLog("同步 Shizuku 连接失败: " + t.getMessage());
+                    }
+                }
+            });
+        }).start();
+    }
+
     private void checkAndBindShizuku() {
         if (isFinishing() || isDestroyed()) return;
         if (!Shizuku.pingBinder()) {
+            tryPullShizukuBinder();
             refreshUiDisconnected();
+            ui.removeCallbacks(shizukuWaitPollRunnable);
+            if (isForeground && !busy) {
+                ui.postDelayed(shizukuWaitPollRunnable, 1000L);
+            }
             return;
         }
+        ui.removeCallbacks(shizukuWaitPollRunnable);
         try {
             if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
                 setMetric(dotChannel, valChannel, subChannel, pal.warnDot, "等待授权", pal.warnFg, "请点击【始终允许】");
@@ -1041,6 +1109,7 @@ public class MainActivity extends Activity {
 
     private void applyStatus(JSONObject j) {
         ui.removeCallbacks(progressPollRunnable);
+        ui.removeCallbacks(shizukuWaitPollRunnable);
 
         String channel = j.optString("channel", "shizuku");
         boolean rootOpen = j.optBoolean("rootPortOpen", false);

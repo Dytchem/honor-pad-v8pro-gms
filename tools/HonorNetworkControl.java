@@ -9,9 +9,11 @@ import android.os.Process;
  *
  * Adapted from smr518/honor-v8-gms (Apache-2.0), generalized for dynamic GMS/Play UIDs
  * and verified against ROD-W09 services-magic.jar:
- *   - netpolicy (1003): isRestrictedByHaware(int uid, int type)
+ *   - netpolicy (1003): isRestrictedByHaware(int uid, int pid)
  *   - netpolicy (1004): getActiveNetworkForUid(int uid)
- *   - netpolicy (1002): setHawareRule(1, int[]{uid}, int[]{1=allow|2=deny}) [requires uid=1000]
+ *   - netpolicy (1002): setHawareRule(int cmd, int[] uids, int[] values) [requires uid=1000]
+ *       cmd=1: update mUidBlackList (1=allow/remove, 2=deny/add)
+ *       cmd=7: update mUidWhiteList (1=allow/add, 2=remove)
  *   - network_management (1111): pgNetFilterSetRule(1, int[]{uid}, int[]{1=allow|2=deny}) [requires uid=0]
  */
 public class HonorNetworkControl {
@@ -58,14 +60,14 @@ public class HonorNetworkControl {
         }
     }
 
-    private static boolean change(String name, int code, int uid, int value) throws Exception {
+    private static boolean change(String name, int code, int cmd, int uid, int value) throws Exception {
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
             if ("network_management".equals(name)) {
                 data.writeInterfaceToken("android.os.INetworkManagementService");
             }
-            data.writeInt(1); // SET_UID_BLACKLIST_RULE
+            data.writeInt(cmd);
             data.writeIntArray(new int[]{uid});
             data.writeIntArray(new int[]{value});
             if (!service(name).transact(code, data, reply, 0)) {
@@ -109,15 +111,24 @@ public class HonorNetworkControl {
             System.out.println("android_id=" + checkAndroidId());
             return;
         }
-        int myUid = Process.myUid();
-        if (myUid != 0 && myUid != 1000) {
-            throw new SecurityException("Must run as uid 0 or 1000, got " + myUid);
-        }
         if (args.length < 2) {
             throw new IllegalArgumentException(
-                    "Usage: inspect|probe|allow-policy|allow-packets|deny-policy|deny-packets <uid> | unblock-policy|unblock-packets <uid...> | check-android-id");
+                    "Usage: inspect|probe|allow-policy|allow-packets|deny-policy|deny-packets <uid> | inspect-uids|unblock-policy|unblock-packets <uid...> | check-android-id");
         }
         String action = args[0];
+        int myUid = Process.myUid();
+        boolean readOnlyAction = "inspect".equals(action) || "inspect-uids".equals(action);
+        if (myUid != 0 && myUid != 1000 && !(readOnlyAction && myUid == 2000)) {
+            throw new SecurityException("Must run as uid 0 or 1000 (or 2000 for inspect), got " + myUid);
+        }
+
+        if ("inspect-uids".equals(action)) {
+            for (int i = 1; i < args.length; i++) {
+                int uid = parseUidArg(args[i]);
+                System.out.println("uid=" + uid + " restricted=" + inspect(uid));
+            }
+            return;
+        }
 
         if ("unblock-policy".equals(action)) {
             if (myUid != 1000) {
@@ -127,11 +138,12 @@ public class HonorNetworkControl {
             for (int i = 1; i < args.length; i++) {
                 int uid = parseUidArg(args[i]);
                 boolean before = inspect(uid);
-                boolean accepted = change("netpolicy", 1002, uid, 1);
+                boolean accepted = change("netpolicy", 1002, 1, uid, 1);
+                boolean wlAccepted = change("netpolicy", 1002, 7, uid, 1);
                 boolean after = inspect(uid);
                 if (after) allClear = false;
                 System.out.println("uid=" + uid + " policy before=" + before
-                        + " accepted=" + accepted + " after=" + after);
+                        + " accepted=" + (accepted && wlAccepted) + " after=" + after);
             }
             if (!allClear) {
                 System.exit(2);
@@ -146,7 +158,7 @@ public class HonorNetworkControl {
             for (int i = 1; i < args.length; i++) {
                 int uid = parseUidArg(args[i]);
                 boolean before = inspect(uid);
-                boolean accepted = change("network_management", 1111, uid, 1);
+                boolean accepted = change("network_management", 1111, 1, uid, 1);
                 boolean after = inspect(uid);
                 System.out.println("uid=" + uid + " packets before=" + before
                         + " accepted=" + accepted + " after=" + after);
@@ -185,7 +197,7 @@ public class HonorNetworkControl {
         }
 
         int value = allow ? 1 : 2;
-        boolean accepted = change(policy ? "netpolicy" : "network_management", policy ? 1002 : 1111, uid, value);
+        boolean accepted = change(policy ? "netpolicy" : "network_management", policy ? 1002 : 1111, 1, uid, value);
         System.out.println("accepted=" + accepted);
         System.out.println("After restricted=" + inspect(uid));
     }

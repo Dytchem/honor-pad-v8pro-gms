@@ -133,7 +133,7 @@ public class ShellWorker extends IShellWorker.Stub {
     public String getStatusJson(String apkPath) throws RemoteException {
         JSONObject j = new JSONObject();
         try {
-            ensureGhostLockBinary();
+            deployAssetsFromApk(apkPath);
             String batchCmd =
                     "mounted=0; [ -f /system/priv-app/PrebuiltGmsCore/PrebuiltGmsCore.apk ] && "
                             + "pm list packages -s 2>/dev/null | grep -q '^package:com\\.google\\.android\\.gms$' && mounted=1\n"
@@ -141,8 +141,12 @@ public class ShellWorker extends IShellWorker.Stub {
                             + "vend_ver=$(dumpsys package com.android.vending 2>/dev/null | awk -F= '/^[ ]*versionName=/{print $2; exit}')\n"
                             + "gms_uid=$(dumpsys package com.google.android.gms 2>/dev/null | awk -F= '/userId=/{print $2; exit}' | awk '{print $1}')\n"
                             + "play_uid=$(dumpsys package com.android.vending 2>/dev/null | awk -F= '/userId=/{print $2; exit}' | awk '{print $1}')\n"
-                            + "gms_res=0; [ -n \"$gms_uid\" ] && service call netpolicy 1003 i32 \"$gms_uid\" i32 0 2>/dev/null | grep -q '00000001' && gms_res=1\n"
-                            + "play_res=0; [ -n \"$play_uid\" ] && service call netpolicy 1003 i32 \"$play_uid\" i32 0 2>/dev/null | grep -q '00000001' && play_res=1\n"
+                            + "gms_res=0; play_res=0\n"
+                            + "if [ -n \"$gms_uid\" ] && [ -n \"$play_uid\" ] && [ -s /data/local/tmp/network-control.dex ]; then "
+                            + "insp=$(CLASSPATH=/data/local/tmp/network-control.dex /system/bin/app_process /system/bin HonorNetworkControl inspect-uids \"$gms_uid\" \"$play_uid\" 2>/dev/null); "
+                            + "printf '%s\\n' \"$insp\" | grep -q \"uid=$gms_uid restricted=true\" && gms_res=1; "
+                            + "printf '%s\\n' \"$insp\" | grep -q \"uid=$play_uid restricted=true\" && play_res=1; "
+                            + "fi\n"
                             + "wl=$(dumpsys deviceidle whitelist 2>/dev/null | grep -E 'com\\.android\\.vending|com\\.google\\.android\\.gms')\n"
                             + "wl_ok=0; echo \"$wl\" | grep -q 'com\\.android\\.vending' && echo \"$wl\" | grep -q 'com\\.google\\.android\\.gms' && wl_ok=1\n"
                             + "echo \"mounted=$mounted\"\n"

@@ -50,6 +50,13 @@ echo "=== ALLOW PACKETS (UID 0 -> network_management 1111) ==="
 PACKETS_OUT=$(/system/bin/app_process /system/bin HonorNetworkControl unblock-packets $UIDS 2>&1)
 echo "$PACKETS_OUT"
 
+# Prevent Honor PowerGenie / SmartPower from re-blacklisting GMS/Play/Helper when backgrounded
+/data/local/tmp/suid 1000 1000 /system/bin/content update \
+  --uri content://com.hihonor.android.smartpowerprovider/unifiedpowerapps \
+  --bind is_protected:i:1 --bind is_changed:i:1 \
+  --where "pkg_name IN ('com.google.android.gms','com.google.android.gsf','com.android.vending','com.dytchem.rodgms')" \
+  >/dev/null 2>&1 || true
+
 GMS_RES=unknown
 PLAY_RES=unknown
 printf "%s\n" "$PACKETS_OUT" | grep -q "uid=$GMS_UID packets .*after=false" && GMS_RES=false

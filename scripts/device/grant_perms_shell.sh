@@ -12,8 +12,10 @@ for pkg in com.android.vending com.google.android.gms com.google.android.gsf; do
       done
 done
 
-for wl_pkg in com.android.vending com.google.android.gms com.dytchem.rodgms; do
+for wl_pkg in com.android.vending com.google.android.gms com.google.android.gsf com.dytchem.rodgms; do
   dumpsys deviceidle whitelist "+$wl_pkg" >/dev/null 2>&1 || true
+  cmd appops set "$wl_pkg" RUN_IN_BACKGROUND allow >/dev/null 2>&1 || true
+  cmd appops set "$wl_pkg" RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true
+  cmd activity unfreeze --sticky "$wl_pkg" >/dev/null 2>&1 || true
 done
-cmd activity unfreeze --sticky com.dytchem.rodgms >/dev/null 2>&1 || true
 echo SHELL_GRANT_DONE
