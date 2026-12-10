@@ -41,28 +41,46 @@ if [ "$GSF_UID" != "$GMS_UID" ] && [ "$GSF_UID" != "$PLAY_UID" ]; then
 fi
 
 echo "GMS_UID=$GMS_UID GSF_UID=$GSF_UID PLAY_UID=$PLAY_UID"
-echo "=== ALLOW POLICY (UID 1000 -> netpolicy 1002) ==="
-POLICY_OUT=$(/data/local/tmp/suid 1000 1000 /system/bin/app_process /system/bin HonorNetworkControl unblock-policy $UIDS 2>&1)
-POLICY_RC=$?
-echo "$POLICY_OUT"
 
-echo "=== ALLOW PACKETS (UID 0 -> network_management 1111) ==="
-PACKETS_OUT=$(/system/bin/app_process /system/bin HonorNetworkControl unblock-packets $UIDS 2>&1)
-echo "$PACKETS_OUT"
+protect_smartpower() {
+  # Prevent Honor PowerGenie / SmartPower from re-blacklisting GMS/Play/Helper before/after unblocking
+  /data/local/tmp/suid 1000 1000 /system/bin/content update \
+    --uri content://com.hihonor.android.smartpowerprovider/unifiedpowerapps \
+    --bind is_protected:i:1 --bind is_changed:i:1 \
+    --where "pkg_name IN ('com.google.android.gms','com.google.android.gsf','com.android.vending','com.dytchem.rodgms')" \
+    >/dev/null 2>&1 || true
+}
 
-# Prevent Honor PowerGenie / SmartPower from re-blacklisting GMS/Play/Helper when backgrounded
-/data/local/tmp/suid 1000 1000 /system/bin/content update \
-  --uri content://com.hihonor.android.smartpowerprovider/unifiedpowerapps \
-  --bind is_protected:i:1 --bind is_changed:i:1 \
-  --where "pkg_name IN ('com.google.android.gms','com.google.android.gsf','com.android.vending','com.dytchem.rodgms')" \
-  >/dev/null 2>&1 || true
+run_unblock_pass() {
+  protect_smartpower
+  echo "=== ALLOW POLICY (UID 1000 -> netpolicy 1002) ==="
+  POLICY_OUT=$(/data/local/tmp/suid 1000 1000 /system/bin/app_process /system/bin HonorNetworkControl unblock-policy $UIDS 2>&1)
+  POLICY_RC=$?
+  echo "$POLICY_OUT"
 
+  echo "=== ALLOW PACKETS (UID 0 -> network_management 1111) ==="
+  PACKETS_OUT=$(/system/bin/app_process /system/bin HonorNetworkControl unblock-packets $UIDS 2>&1)
+  echo "$PACKETS_OUT"
+
+  GMS_RES=unknown
+  PLAY_RES=unknown
+  printf "%s\n" "$PACKETS_OUT" | grep -q "uid=$GMS_UID packets .*after=false" && GMS_RES=false
+  printf "%s\n" "$PACKETS_OUT" | grep -q "uid=$GMS_UID packets .*after=true" && GMS_RES=true
+  printf "%s\n" "$PACKETS_OUT" | grep -q "uid=$PLAY_UID packets .*after=false" && PLAY_RES=false
+  printf "%s\n" "$PACKETS_OUT" | grep -q "uid=$PLAY_UID packets .*after=true" && PLAY_RES=true
+}
+
+POLICY_RC=1
 GMS_RES=unknown
 PLAY_RES=unknown
-printf "%s\n" "$PACKETS_OUT" | grep -q "uid=$GMS_UID packets .*after=false" && GMS_RES=false
-printf "%s\n" "$PACKETS_OUT" | grep -q "uid=$GMS_UID packets .*after=true" && GMS_RES=true
-printf "%s\n" "$PACKETS_OUT" | grep -q "uid=$PLAY_UID packets .*after=false" && PLAY_RES=false
-printf "%s\n" "$PACKETS_OUT" | grep -q "uid=$PLAY_UID packets .*after=true" && PLAY_RES=true
+for _try in 1 2 3; do
+  run_unblock_pass
+  if [ "$POLICY_RC" -eq 0 ] && [ "$GMS_RES" = "false" ] && [ "$PLAY_RES" = "false" ]; then
+    break
+  fi
+  echo "RETRY_UNBLOCK attempt=$_try policy_rc=$POLICY_RC gms_res=$GMS_RES play_res=$PLAY_RES"
+  sleep 1
+done
 
 read_android_id() {
   /system/bin/app_process /system/bin HonorNetworkControl check-android-id 2>/dev/null | sed -n 's/^android_id=//p' | head -n 1
@@ -136,16 +154,31 @@ if [ "$NEED_VENDING_RESTART" -eq 1 ] && [ "$ANDROID_ID" != "0" ] && [ -n "$ANDRO
   /system/bin/am force-stop com.android.vending >/dev/null 2>&1 || true
 fi
 
+# Re-check HAware after Checkin/backup in case waking GMS triggered a background restriction
+INSP_AFTER=$(/system/bin/app_process /system/bin HonorNetworkControl inspect-uids $UIDS 2>/dev/null || true)
+RECHECK_BAD=0
+printf "%s\n" "$INSP_AFTER" | grep -q "uid=$GMS_UID restricted=true" && RECHECK_BAD=1
+printf "%s\n" "$INSP_AFTER" | grep -q "uid=$PLAY_UID restricted=true" && RECHECK_BAD=1
+if [ "$RECHECK_BAD" -eq 1 ]; then
+  echo "=== RE-UNBLOCK AFTER CHECKIN ==="
+  run_unblock_pass
+fi
+
+GSF_STATE_OUT=$(/system/bin/app_process /system/bin HonorNetworkControl check-gsf-state 2>/dev/null || true)
+UNCERTIFIED_STATUS=$(printf "%s\n" "$GSF_STATE_OUT" | sed -n 's/^uncertified_status=//p' | head -n 1)
+UNCERTIFIED_STATUS=${UNCERTIFIED_STATUS:-unknown}
+
 {
   printf "GMS_RESTRICTED=%s\n" "$GMS_RES"
   printf "PLAY_RESTRICTED=%s\n" "$PLAY_RES"
   printf "ANDROID_ID=%s\n" "$ANDROID_ID"
+  printf "UNCERTIFIED_STATUS=%s\n" "$UNCERTIFIED_STATUS"
   printf "UPDATED=%s\n" "$(date +%s 2>/dev/null || echo 0)"
 } > "$NET_STATE" 2>/dev/null || true
 chmod 644 "$NET_STATE" 2>/dev/null || true
 
 {
-  printf "[%s] UNBLOCK policy_rc=%s gms_res=%s play_res=%s android_id=%s\n" "$(date '+%Y-%m-%d %H:%M:%S')" "$POLICY_RC" "$GMS_RES" "$PLAY_RES" "$ANDROID_ID"
+  printf "[%s] UNBLOCK policy_rc=%s gms_res=%s play_res=%s android_id=%s uncert=%s\n" "$(date '+%Y-%m-%d %H:%M:%S')" "$POLICY_RC" "$GMS_RES" "$PLAY_RES" "$ANDROID_ID" "$UNCERTIFIED_STATUS"
 } >> "$HIST" 2>/dev/null || true
 if [ -f "$HIST" ] && [ "$(wc -l < "$HIST" 2>/dev/null || echo 0)" -gt 350 ]; then
   tail -n 250 "$HIST" > "$HIST.tmp" 2>/dev/null && mv -f "$HIST.tmp" "$HIST" 2>/dev/null || true
@@ -153,9 +186,13 @@ fi
 chmod 644 "$HIST" 2>/dev/null || true
 
 if [ "$POLICY_RC" -eq 0 ] && [ "$GMS_RES" = "false" ] && [ "$PLAY_RES" = "false" ] && [ -n "$ANDROID_ID" ] && [ "$ANDROID_ID" != "0" ]; then
-  echo "UNBLOCK_VERIFIED_OK android_id=$ANDROID_ID"
+  if [ -f /data/local/tmp/rod_needs_review.flag ]; then
+    rm -f /data/local/tmp/rod_needs_review.flag
+    /data/local/tmp/suid 2000 2000 /system/bin/cmd notification post -S bigtext -t "Google 服务已恢复" "rod_gms_done" "GMS 挂载、Play 商店及网络放行已完成，可直接打开使用。" >/dev/null 2>&1 || true
+  fi
+  echo "UNBLOCK_VERIFIED_OK android_id=$ANDROID_ID uncertified_status=$UNCERTIFIED_STATUS"
   exit 0
 fi
 
-echo "UNBLOCK_VERIFY_FAILED policy_rc=$POLICY_RC gms_restricted=$GMS_RES play_restricted=$PLAY_RES android_id=$ANDROID_ID"
+echo "UNBLOCK_VERIFY_FAILED policy_rc=$POLICY_RC gms_restricted=$GMS_RES play_restricted=$PLAY_RES android_id=$ANDROID_ID uncertified_status=$UNCERTIFIED_STATUS"
 exit 1

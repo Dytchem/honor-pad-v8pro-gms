@@ -286,7 +286,8 @@ public class MainActivity extends Activity {
         buildUi();
         configureSystemBars();
         loadRecentPersistentLogs();
-        appendLog("应用启动 v1.2.3 (" + (night ? "深色模式" : "浅色模式") + ")");
+        String appVer = getAppVersionName();
+        appendLog("应用启动 v" + appVer + " (" + (night ? "深色模式" : "浅色模式") + ")");
 
         Shizuku.addBinderReceivedListenerSticky(binderReceivedListener);
         Shizuku.addBinderDeadListener(binderDeadListener);
@@ -486,7 +487,7 @@ public class MainActivity extends Activity {
         pillRow.addView(spacer);
 
         TextView chipKernel = new TextView(this);
-        chipKernel.setText("v1.2.3 · SDK 34");
+        chipKernel.setText("v" + getAppVersionName() + " · SDK 34");
         chipKernel.setTextColor(Color.parseColor(pal.textMuted));
         chipKernel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         chipKernel.setTypeface(Typeface.MONOSPACE);
@@ -1090,6 +1091,15 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private String getAppVersionName() {
+        try {
+            String vn = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            if (vn != null && !vn.isEmpty()) return vn;
+        } catch (Exception ignored) {
+        }
+        return "1.2.4";
+    }
+
     private static String shortVer(String full) {
         if (full == null || full.isEmpty()) return "未知";
         int idx = full.indexOf(' ');
@@ -1124,6 +1134,8 @@ public class MainActivity extends Activity {
         boolean gmsRestricted = j.optBoolean("gmsRestricted", false);
         boolean playRestricted = j.optBoolean("playRestricted", false);
         String androidId = j.optString("androidId", "");
+        String uncertStatus = j.optString("uncertifiedStatus", "unknown");
+        boolean uncertified = !uncertStatus.isEmpty() && !"0".equals(uncertStatus) && !"unknown".equals(uncertStatus);
         currentAndroidId = androidId;
         boolean lockActive = j.optBoolean("lockActive", false);
         boolean compatOk = j.optBoolean("compatOk", true);
@@ -1134,7 +1146,8 @@ public class MainActivity extends Activity {
 
         String summary = "STATE ch=" + channel + " root=" + rootOpen + " mounted=" + mounted
                 + " gmsRes=" + gmsRestricted + " playRes=" + playRestricted
-                + " aid=" + (androidId.isEmpty() ? "0" : androidId) + " wl=" + wl;
+                + " aid=" + (androidId.isEmpty() ? "0" : androidId)
+                + " uncert=" + uncertStatus + " wl=" + wl;
         if (!summary.equals(lastLoggedSummary)) {
             lastLoggedSummary = summary;
             RootBridge.appendLocalLog(getAppLogFile(), summary);
@@ -1156,6 +1169,11 @@ public class MainActivity extends Activity {
                 setMetric(dotNet, valNet, subNet, pal.warnDot, "HAware 受限", pal.warnFg, "正在准备自动放行");
             } else if (missingId) {
                 setMetric(dotNet, valNet, subNet, pal.warnDot, "待 Checkin", pal.warnFg, "缺少 GSF android_id");
+            } else if (uncertified) {
+                String shortId = androidId.length() > 10
+                        ? androidId.substring(0, 6) + "…" + androidId.substring(androidId.length() - 4)
+                        : androidId;
+                setMetric(dotNet, valNet, subNet, pal.warnDot, "网络已通·未认证", pal.warnFg, "GSF: " + shortId);
             } else {
                 String shortId = androidId.length() > 10
                         ? androidId.substring(0, 6) + "…" + androidId.substring(androidId.length() - 4)
@@ -1240,6 +1258,18 @@ public class MainActivity extends Activity {
                     btnPrimary.setOnClickListener(v -> triggerAction("unblock_only", "执行 HAware 网络放行与 Checkin 校验..."));
                     txtHint.setText("请点击上方按钮完成 HAware 放行与 Checkin");
                 }
+            } else if (uncertified) {
+                setBadge("网络已通 · 待 Play 保护认证", pal.warnBg, pal.warnStroke, pal.warnFg, pal.warnDot);
+                if (recoverySessionActive) {
+                    updateProgressState("DONE", false);
+                    recoverySessionActive = false;
+                }
+                btnPrimary.setEnabled(true);
+                btnPrimary.setBackground(gradientCard("#059669", "#047857", "#34D399", 16));
+                btnPrimary.setText("打开 Google Play 商店");
+                txtHint.setText("网络与 Checkin 正常，但 Google 返回 uncertified_status=" + uncertStatus
+                        + "。请点下方「复制 GSF ID」确认该 ID 已列入 google.com/android/uncertified 已注册列表，完成后点左下角「仅放行网络」刷新 Checkin");
+                btnPrimary.setOnClickListener(v -> launchPlayStore());
             } else {
                 setBadge("Google 服务运行正常", pal.okBg, pal.okStroke, pal.okFg, pal.okDot);
                 if (recoverySessionActive) {

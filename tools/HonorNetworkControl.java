@@ -81,21 +81,46 @@ public class HonorNetworkControl {
         }
     }
 
-    private static String checkAndroidId() {
-        String dbPath = "/data/user/0/com.google.android.gsf/databases/gservices.db";
-        try (SQLiteDatabase db = SQLiteDatabase.openDatabase(
-                dbPath, null, SQLiteDatabase.OPEN_READONLY);
-             Cursor c = db.rawQuery(
-                     "SELECT value FROM main WHERE name='android_id' LIMIT 1", null)) {
+    private static final String GSERVICES_DB_PATH =
+            "/data/user/0/com.google.android.gsf/databases/gservices.db";
+
+    private static String queryMainValue(SQLiteDatabase db, String key, String fallback) {
+        try (Cursor c = db.rawQuery(
+                "SELECT value FROM main WHERE name=? LIMIT 1", new String[]{key})) {
             if (c.moveToFirst()) {
                 String v = c.getString(0);
-                if (v != null && !v.isEmpty() && !"0".equals(v)) {
+                if (v != null && !v.isEmpty()) {
                     return v;
                 }
             }
         } catch (Exception ignored) {
         }
+        return fallback;
+    }
+
+    private static String checkAndroidId() {
+        try (SQLiteDatabase db = SQLiteDatabase.openDatabase(
+                GSERVICES_DB_PATH, null, SQLiteDatabase.OPEN_READONLY)) {
+            String v = queryMainValue(db, "android_id", "0");
+            if (!"0".equals(v)) {
+                return v;
+            }
+        } catch (Exception ignored) {
+        }
         return "0";
+    }
+
+    private static void printGsfState() {
+        String androidId = "0";
+        String uncertified = "unknown";
+        try (SQLiteDatabase db = SQLiteDatabase.openDatabase(
+                GSERVICES_DB_PATH, null, SQLiteDatabase.OPEN_READONLY)) {
+            androidId = queryMainValue(db, "android_id", "0");
+            uncertified = queryMainValue(db, "uncertified_status", "0");
+        } catch (Exception ignored) {
+        }
+        System.out.println("android_id=" + androidId);
+        System.out.println("uncertified_status=" + uncertified);
     }
 
     private static int parseUidArg(String s) {
@@ -111,9 +136,13 @@ public class HonorNetworkControl {
             System.out.println("android_id=" + checkAndroidId());
             return;
         }
+        if (args.length == 1 && "check-gsf-state".equals(args[0])) {
+            printGsfState();
+            return;
+        }
         if (args.length < 2) {
             throw new IllegalArgumentException(
-                    "Usage: inspect|probe|allow-policy|allow-packets|deny-policy|deny-packets <uid> | inspect-uids|unblock-policy|unblock-packets <uid...> | check-android-id");
+                    "Usage: inspect|probe|allow-policy|allow-packets|deny-policy|deny-packets <uid> | inspect-uids|unblock-policy|unblock-packets <uid...> | check-android-id | check-gsf-state");
         }
         String action = args[0];
         int myUid = Process.myUid();

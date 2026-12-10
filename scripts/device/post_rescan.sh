@@ -153,8 +153,11 @@ fi
 rmdir "$LOCK" 2>/dev/null || rm -rf "$LOCK" 2>/dev/null || true
 
 if [ "$UNBLOCK_OK" -eq 1 ]; then
+  rm -f /data/local/tmp/rod_needs_review.flag
   as_shell /system/bin/cmd notification post -S bigtext -t "Google 服务已恢复" "rod_gms_done" "GMS 挂载、Play 商店及网络放行已完成，可直接打开使用。" >/dev/null 2>&1 || true
 else
+  touch /data/local/tmp/rod_needs_review.flag 2>/dev/null || true
+  chmod 644 /data/local/tmp/rod_needs_review.flag 2>/dev/null || true
   as_shell /system/bin/cmd notification post -S bigtext -t "Google 恢复需复查" "rod_gms_done" "框架已挂载，但网络放行或 Checkin 未完全通过，请打开 ROD GMS 助手查看日志。" >/dev/null 2>&1 || true
 fi
 if [ -n "$CALLBACK_ACT" ] && [ "$CALLBACK_ACT" != "none" ]; then

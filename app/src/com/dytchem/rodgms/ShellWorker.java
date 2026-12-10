@@ -202,10 +202,13 @@ public class ShellWorker extends IShellWorker.Stub {
             j.put("restoreState", RootBridge.readKeyVal(RootBridge.STATE_FILE, "STATE"));
             String netUpdated = RootBridge.readKeyVal(RootBridge.NET_STATE_FILE, "UPDATED");
             String netAid = RootBridge.readKeyVal(RootBridge.NET_STATE_FILE, "ANDROID_ID");
+            String netUncert = RootBridge.readKeyVal(RootBridge.NET_STATE_FILE, "UNCERTIFIED_STATUS");
             if (!isStateFreshThisBoot(netUpdated)) {
                 netAid = "";
+                netUncert = "unknown";
             }
             j.put("androidId", netAid);
+            j.put("uncertifiedStatus", netUncert.isEmpty() ? "unknown" : netUncert);
             j.put("lockActive", RootBridge.isLockActiveJava());
             j.put("postLogTail", RootBridge.readTail(RootBridge.POST_LOG, 20));
             j.put("compatOk", RootBridge.isCompatDevice(model, sdk, kernel));
